@@ -5,6 +5,7 @@
 ### Added
 
 - Share your favourite omp Wrapped cards as an animated GIF: press `s` to star a card, then `g` to save the starred cards (or the card shown) to `omp-wrapped-<year>.gif` in your Downloads folder. The GIF leaves out your prompts, session titles, project names and the names of MCP and other non-omp tools; projects appear as Project A, Project B and so on ([#23257](https://github.com/can1357/oh-my-pi/pull/23257) by [@wolfiesch](https://github.com/wolfiesch))
+- The collab `state` frame, which the welcome carries too, lists the host's queued steering and follow-up messages as `queuedMessages` (each text clipped to 4096 UTF-16 code units, 32768 in all), so a client can show the queue the host's terminal shows instead of only `queuedMessageCount` (view-only guests included) ([#22993](https://github.com/can1357/oh-my-pi/pull/22993) by [@mttzzz](https://github.com/mttzzz))
 
 ## [19.7.1] - 2026-12-17
 
