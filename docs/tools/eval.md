@@ -134,7 +134,7 @@ Each rule accepts `tools` (target tool name or `*` wildcard, or all tools when o
 
 By default, an `eval` cell still running after 60 seconds returns a background job ID and keeps running in the same kernel. The foreground window ends one second before the cell's timeout if that comes sooner. A steering message can also move the cell to the background early. If the job limit is reached, the cell stays in the foreground.
 
-Use `wait` to get the job's result before relying on changes it makes. Backgrounding does not extend the cell's timeout. In print and JSON modes, turning off `async.printWake` disables timed backgrounding unless the run uses `--wait-async`.
+Use `wait` to get the job's result before relying on changes it makes. Backgrounding does not extend the cell's timeout. In print and JSON modes, turning off `async.printWake` disables timed backgrounding unless the run uses `--wait-async`. `async.timedPromotion: false` disables it in every mode, and `--wait-async` does not restore it.
 
 The deadline in the background notice is the active-runtime timeout, not the wall-clock time remaining. Agent and completion handle waits, `judge()`, judgment-batch drains, package installation, `tool.task()`, `tool.wait()`, and browser and computer preludes pause the timeout. Resuming starts a fresh timeout window. Ordinary `tool.*` calls, including MCP calls that report progress, do not pause it.
 

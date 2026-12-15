@@ -177,7 +177,7 @@ The pause/resume events are the sole mechanism that suspends the budget; `%pip` 
 
 ### Auto-backgrounding
 
-By default, a cell still running after 60 seconds returns a job ID and continues running. A shorter timeout or an incoming steering message can end the foreground wait sooner. At the job limit, the cell stays in the foreground. Use `wait` before relying on the cell’s result; backgrounding does not extend its timeout. In print and JSON modes, turning off `async.printWake` disables timed backgrounding unless you pass `--wait-async`.
+By default, a cell still running after 60 seconds returns a job ID and continues running. A shorter timeout or an incoming steering message can end the foreground wait sooner. At the job limit, the cell stays in the foreground. Use `wait` before relying on the cell’s result; backgrounding does not extend its timeout. In print and JSON modes, turning off `async.printWake` disables timed backgrounding unless you pass `--wait-async`. `async.timedPromotion: false` disables it in every mode, and `--wait-async` does not restore it.
 
 ### Kernel execution cancellation
 

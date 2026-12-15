@@ -4646,7 +4646,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		if (this.#agentInitiatedTurnsSuppressed()) return false;
 		const waiters = stalledWaiters(registry, agentId);
 		if (waiters.length === 0 || this.hasWakeAfterTurn()) return false;
-		const notice = this.#stallGuard.take(waiters);
+		const notice = this.#stallGuard.take(waiters, this.timedPromotion);
 		if (!notice) return false;
 		this.agent.appendMessage({
 			role: "developer",

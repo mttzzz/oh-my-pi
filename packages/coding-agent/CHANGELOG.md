@@ -14,6 +14,7 @@
 
 - `/reload tree` also reloads every live subagent below the current session, and `/reload` works in a subagent's view.
 - The `/reload` completion shows whether context changes are held for the warm prompt cache.
+- `async.timedPromotion` (default `true`): `false` keeps a slow `bash` or `eval` call in the foreground until it finishes or hits its own timeout, in every mode, instead of moving it to a background job after 60 seconds; for hosts that run one turn per process
 
 ### Fixed
 

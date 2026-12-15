@@ -1371,6 +1371,22 @@ export const cfgAsyncPrintWake = register({
 	},
 });
 
+// A `bash` or `eval` call still running after its foreground window (60 s, or one second before its own timeout when
+// that comes sooner) moves to a background job. Off: every such call stays in the foreground until it finishes or hits
+// its own timeout, in every mode, for hosts that run one turn per process and cannot take a job's result later.
+export const cfgAsyncTimedPromotion = register({
+	id: "async.timedPromotion",
+	type: "boolean",
+	default: true,
+	ui: {
+		tab: "tools",
+		group: "Execution",
+		label: "Background Slow Calls on a Timer",
+		description:
+			"Move a bash or eval call still running after its foreground window (60 s, or sooner when its own timeout is shorter) to a background job and tell the model to wait for its result. Off: in every mode (interactive, print, RPC, ACP, subagents) such a call stays in the foreground until it finishes or hits its own timeout. `&`, steering messages and approval prompts still background a call. Takes effect for sessions started after the change: restart omp (TUI, RPC); ACP `session/new` re-reads the project config but not the global one; `/new` keeps the current value",
+	},
+});
+
 export const cfgAsyncWidgets = register({
 	id: "async.widgets",
 	type: "boolean",

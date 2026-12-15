@@ -83,9 +83,9 @@ export class StallGuard {
 	/**
 	 * The notice listing `waiters` (see {@link stalledWaiters}) when at least
 	 * one of them was not noticed before; undefined otherwise. Marks them all
-	 * noticed.
+	 * noticed. `timedPromotion`: whether the session's `bash` backgrounds slow commands on a timer.
 	 */
-	take(waiters: readonly StalledWaiter[], now = Date.now()): string | undefined {
+	take(waiters: readonly StalledWaiter[], timedPromotion: boolean, now = Date.now()): string | undefined {
 		if (waiters.every(waiter => this.#noticed.has(waiter.key))) return undefined;
 		for (const waiter of waiters) {
 			this.#noticed.delete(waiter.key);
@@ -97,6 +97,7 @@ export class StallGuard {
 		}
 		return prompt.render(stalledWaitersTemplate, {
 			waiters: waiters.map(waiter => ({ ...waiter, ago: formatDuration(now - waiter.since) })),
+			timedPromotion,
 		});
 	}
 }

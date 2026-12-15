@@ -432,6 +432,7 @@ import {
 	cfgArchiveEnabled,
 	cfgAsyncMaxJobs,
 	cfgAsyncPrintWake,
+	cfgAsyncTimedPromotion,
 	cfgCommitEnabled,
 	cfgAsyncWidgets,
 	cfgComputerEnabled,
@@ -1217,7 +1218,10 @@ export interface CreateAgentSessionOptions {
 	 * Default: false.
 	 */
 	printMode?: boolean;
-	/** Foreground-window policy inherited from the root host. */
+	/**
+	 * Whether a `bash` or `eval` call still running after its foreground window moves to a background job. Subagents
+	 * inherit the root's value. Default: `async.timedPromotion`, and in a print run also `async.printWake`.
+	 */
 	timedPromotion?: boolean;
 	/**
 	 * Name the unnamed session from the operator's messages once each reply begins
@@ -3001,7 +3005,10 @@ async function createAgentSessionScoped(options: CreateAgentSessionOptions): Pro
 			advertiseVibeTools: options.advertiseVibeTools === true && isSubagentSession,
 			settingsApproval: options.settingsApproval === true && !isSubagentSession,
 			tuiTranscript,
-			timedPromotion: options.timedPromotion ?? (options.printMode !== true || cfgAsyncPrintWake.get(settings)),
+			// An explicit option, which is how a subagent takes the root's value, beats the setting.
+			timedPromotion:
+				options.timedPromotion ??
+				(cfgAsyncTimedPromotion.get(settings) && (options.printMode !== true || cfgAsyncPrintWake.get(settings))),
 			backgroundLifecycle: options.backgroundLifecycle ?? "externalHost",
 			waitShellJobs: options.waitShellJobs,
 			strictJobScope:

@@ -240,7 +240,8 @@ Use `--max-time` to bound unattended runs.
 With `async.printWake: false`, print and JSON runs return once their prompts are
 answered. Slow `bash` and `eval` calls stay in the foreground instead of moving
 to the background on a timer. `--wait-async` restores the default behavior for
-one run.
+one run, except that with `async.timedPromotion` off, slow calls stay in the
+foreground in every mode.
 
 When a shell command returns, any jobs it leaves running (such as `cmd &` or
 `nohup cmd &`) get their own job IDs. They do not keep a non-interactive run
