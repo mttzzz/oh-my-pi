@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { TempDir } from "@oh-my-pi/pi-utils";
 
@@ -7,13 +8,14 @@ const cliEntry = path.resolve(import.meta.dir, "../src/cli.ts");
 /**
  * Runs `omp -p` against a scripted OpenAI-compatible server: the first request answers with one
  * foreground `bash` call that outlives the auto-background threshold, every later one with text.
- * Returns the bash tool result the model received.
+ * Returns the bash tool result the model received, and whether the run created omp's runtime dir (`~/.omp/run`:
+ * the per-user daemon's files) under its private HOME.
  */
 async function runSlowBashCall(
 	settings: object,
 	extraArgs: string[],
 	timeoutSeconds = 1.3,
-): Promise<{ exitCode: number; toolResult: string | undefined }> {
+): Promise<{ exitCode: number; toolResult: string | undefined; runDirCreated: boolean }> {
 	using tempDir = TempDir.createSync("omp-print-auto-bg-");
 	let toolResult: string | undefined;
 	const chunk = (delta: object, finish: string | null) =>
@@ -87,7 +89,11 @@ async function runSlowBashCall(
 			},
 		);
 		const exitCode = await proc.exited;
-		return { exitCode, toolResult };
+		const runDirCreated = await fs.stat(tempDir.join("home", ".omp", "run")).then(
+			() => true,
+			() => false,
+		);
+		return { exitCode, toolResult, runDirCreated };
 	} finally {
 		server.stop(true);
 	}
@@ -99,6 +105,13 @@ describe("print mode bash auto-background", () => {
 		expect(exitCode).toBe(0);
 		expect(toolResult).toContain("slow-finished");
 		expect(toolResult).not.toContain("backgrounded");
+	}, 60_000);
+
+	test("starts no daemon and creates no runtime dir when daemon.autostart is off", async () => {
+		const { exitCode, toolResult, runDirCreated } = await runSlowBashCall({ daemon: { autostart: false } }, [], 10);
+		expect(exitCode).toBe(0);
+		expect(toolResult).toContain("slow-finished");
+		expect(runDirCreated).toBe(false);
 	}, 60_000);
 
 	// Print mode waits for the job result, so it backgrounds by default; --wait-async overrides printWake: false.

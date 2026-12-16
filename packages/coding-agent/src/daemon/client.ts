@@ -5,7 +5,8 @@
  * The client spawns the daemon when nothing answers, asks an older daemon to
  * re-exec into this build, and reconnects when the daemon restarts. Leases are
  * connection-bound: after a reconnect they are gone and `onReconnect` sinks
- * retake them.
+ * retake them. With `daemon.autostart` off (see `./settings`) it does neither:
+ * it only connects to a daemon that is already running.
  */
 import * as fs from "node:fs/promises";
 import * as os from "node:os";
@@ -53,6 +54,7 @@ import {
 	type UnitScope,
 	type UnitSnapshot,
 } from "./protocol";
+import { daemonAutostartEnabled } from "./settings";
 import { daemonAddress, readStartFailure, startBackoffError, startRetryAt } from "./start-failure";
 
 export { canonicalProjectDir };
@@ -111,6 +113,13 @@ function rejection(message: string): DaemonRejectedError {
 
 /** A request got no answer in time; the daemon may still be carrying it out. */
 export class DaemonTimeoutError extends Error {}
+
+/**
+ * No daemon is running and this connection may not start one: it only probes, or `daemon.autostart` is off.
+ * With no daemon there are no units, services or leases, so a caller that only reads what the daemon holds can
+ * take this for an empty answer.
+ */
+export class DaemonNotRunningError extends Error {}
 
 /** The connection failed before the welcome in a way the next daemon instance may not repeat. */
 class DaemonTransientError extends Error {}
@@ -255,6 +264,13 @@ function untilAborted<T>(promise: Promise<T>, signal: AbortSignal | undefined, o
 	const abort = (): void => reject(abortError(op));
 	signal.addEventListener("abort", abort, { once: true });
 	return Promise.race([promise, aborted]).finally(() => signal.removeEventListener("abort", abort));
+}
+
+function notRunningError(cause?: Error): DaemonNotRunningError {
+	const message = daemonAutostartEnabled()
+		? "No omp daemon is running"
+		: "No omp daemon is running, and daemon.autostart is off, so this omp process does not start one";
+	return new DaemonNotRunningError(message, cause && { cause });
 }
 
 function unreachableError(lastError: Error | undefined): Error {
@@ -719,18 +735,23 @@ class DaemonConnection implements DaemonClient {
 	}
 
 	async #connectOnce(): Promise<void> {
+		// Read once per attempt, which then agrees with itself: the setting may change while the process runs.
+		const autostart = daemonAutostartEnabled();
+		const start = this.#options.spawn && autostart;
 		let token: string;
-		if (this.#options.spawn) {
+		if (start) {
 			// Read per attempt: a deleted runtime dir needs a fresh token before any daemon can start.
 			token = await readOrCreateToken();
 		} else {
 			// Never create anything for a daemon that may not exist.
 			const existing = await readToken();
-			if (!existing && !this.#options.strictProbe) throw new Error("No omp daemon is running");
+			if (!existing && !this.#options.strictProbe) throw notRunningError();
 			token = existing ?? "";
 		}
-		let link = await this.#establish(token, this.#options.spawn ? "start" : "probe");
-		const { upgrade, onHandoff } = this.#options;
+		let link = await this.#establish(token, start ? "start" : "probe");
+		const { onHandoff } = this.#options;
+		// Restarting the daemon into this build is managing it too: `daemon.autostart` off leaves it as it is.
+		const upgrade = autostart && this.#options.upgrade;
 		if (
 			upgrade &&
 			(upgrade === true || link.welcome.caps[upgrade.kind] !== upgrade.version) &&
@@ -763,6 +784,10 @@ class DaemonConnection implements DaemonClient {
 				conn = await dial();
 			} catch (error) {
 				lastError = toError(error);
+				// A probe never starts a daemon: nothing listens at the endpoint (or refuses), so none runs.
+				if (mode === "probe" && (isEnoent(lastError) || hasFsCode(lastError, "ECONNREFUSED"))) {
+					throw notRunningError(lastError);
+				}
 				// Starting a daemon cannot make a denied endpoint accessible.
 				if (mode === "probe" || isEacces(lastError) || hasFsCode(lastError, "EPERM")) throw lastError;
 				if (mode === "start" && (launchCheckedAt === undefined || Date.now() - launchCheckedAt >= RESPAWN_MS)) {
@@ -773,8 +798,11 @@ class DaemonConnection implements DaemonClient {
 						throw startBackoffError(failure);
 					}
 					launchCheckedAt = Date.now();
-					// The daemon keeps its pid across a re-exec and comes back on the same endpoint.
-					if (!(await liveHandover()) && (await claimDaemonLaunch(RESPAWN_MS))) spawnDaemon();
+					// The daemon keeps its pid across a re-exec and comes back on the same endpoint. The one place
+					// this process starts a daemon: `daemon.autostart` may have been turned off since the attempt began.
+					if (daemonAutostartEnabled() && !(await liveHandover()) && (await claimDaemonLaunch(RESPAWN_MS))) {
+						spawnDaemon();
+					}
 				}
 			}
 			if (conn) {
@@ -881,6 +909,8 @@ class DaemonConnection implements DaemonClient {
 		this.#upgradeRetryTimer = setTimeout(() => {
 			this.#upgradeRetryTimer = undefined;
 			if (this.#closed || this.#link !== link || link.conn.closed) return;
+			// `daemon.autostart` was turned off since: leave the daemon as it is.
+			if (!daemonAutostartEnabled()) return;
 			this.#sendRequest(link.conn, { op: "upgrade" }).then(
 				result => {
 					if (result.reexec) {
@@ -1143,6 +1173,9 @@ let cancelExitCleanup: (() => void) | undefined;
 
 /**
  * Process-shared daemon client; spawns the daemon if absent and upgrades an older one.
+ * With `daemon.autostart` off it does neither: it connects only to a daemon that is already
+ * running, creates nothing under the daemon's runtime dir, and rejects with
+ * {@link DaemonNotRunningError} when none runs.
  * `startup-only` returns a temporary connection that the caller must close.
  */
 export function daemonClient(mode?: "startup-only"): Promise<DaemonClient> {
@@ -1305,6 +1338,7 @@ export async function closeDaemonClient(): Promise<void> {
  * Connect only if a daemon is running. A capability probe asks an older, incompatible daemon for
  * a handoff and checks the successor; a plain probe never upgrades. If the daemon declines or still
  * lacks the capability, return undefined. Only an accepted handoff may start a replacement.
+ * With `daemon.autostart` off there is no handoff: an older daemon that lacks the capability gives undefined.
  * The caller closes the client. Strict probes propagate timeouts, permission and handshake errors;
  * a daemon that refuses or drops the hello on its way out counts as not running.
  */
@@ -1334,12 +1368,7 @@ export async function probeDaemon(options?: {
 		return client;
 	} catch (error) {
 		client.close();
-		if (
-			options?.strict &&
-			!isEnoent(error) &&
-			!hasFsCode(error, "ECONNREFUSED") &&
-			!(error instanceof DaemonTransientError)
-		)
+		if (options?.strict && !(error instanceof DaemonNotRunningError) && !(error instanceof DaemonTransientError))
 			throw error;
 		return undefined;
 	}

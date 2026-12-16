@@ -8,7 +8,7 @@
  */
 import { errorMessage, logger, postmortem, untilAborted } from "@oh-my-pi/pi-utils";
 import { ToolError } from "../tools/tool-errors";
-import { daemonClient } from "../daemon/client";
+import { DaemonNotRunningError, daemonClient } from "../daemon/client";
 import { type DaemonTunnel, GLOBAL_SCOPE, type UnitSnapshot } from "../daemon/protocol";
 import type { ToolSession } from "../tools";
 import { DISASM_BACKEND_IDS, DISASM_BACKENDS, type DisasmBackendId } from "./backend";
@@ -438,10 +438,19 @@ export async function findDatabaseHandle(handle: DatabaseHandle): Promise<Disasm
 	return db;
 }
 
-/** Every database the daemon hosts for `backend`, including ones other omp processes opened. */
+/**
+ * Every database the daemon hosts for `backend`, including ones other omp processes opened. None while no daemon runs
+ * and `daemon.autostart` forbids starting one.
+ */
 export async function listDatabases(backend: DisasmBackendId): Promise<DisasmDatabase[]> {
-	const daemon = await daemonClient();
-	const { units } = await daemon.request({ op: "list", kind: DISASM_UNIT_KIND, scope: GLOBAL_SCOPE });
+	let units: UnitSnapshot[];
+	try {
+		const daemon = await daemonClient();
+		({ units } = await daemon.request({ op: "list", kind: DISASM_UNIT_KIND, scope: GLOBAL_SCOPE }));
+	} catch (error) {
+		if (error instanceof DaemonNotRunningError) return [];
+		throw error;
+	}
 	const keys = units
 		.filter(unit => unit.state !== "exited" && unit.state !== "failed" && unit.key.startsWith(`${backend}:`))
 		.map(unit => unit.key);

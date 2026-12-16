@@ -6,7 +6,7 @@ import { formatDuration } from "@oh-my-pi/pi-utils";
 import { ToolError } from "../tools/tool-errors";
 import { logger, untilAborted } from "@oh-my-pi/pi-utils";
 import { compileNotifyPattern } from "../async/notify";
-import { canonicalProjectDir, DaemonTimeoutError, daemonClient } from "../daemon/client";
+import { canonicalProjectDir, DaemonNotRunningError, DaemonTimeoutError, daemonClient } from "../daemon/client";
 import { daemonDir, unitLogDir } from "../daemon/paths";
 import {
 	DAEMON_OUTPUT_PATTERN_FLAGS,
@@ -286,19 +286,34 @@ async function serviceRef(
 	return { kind: SERVICE_KIND, scope: await sessionScope(session), key: name };
 }
 
-/** Exclusions for leftover cleanup, across projects. Does not subscribe or change a session's owned units. */
+/**
+ * Exclusions for leftover cleanup, across projects. Does not subscribe or change a session's owned units.
+ * Without a daemon (none runs and `daemon.autostart` forbids starting one) no service is registered, so none is excluded.
+ */
 export async function listRegisteredServicePids(signal: AbortSignal): Promise<number[]> {
-	const client = await untilAborted(signal, daemonClient);
-	const { units } = await client.request({ op: "list", kind: SERVICE_KIND }, signal);
-	return units.flatMap(unit => unit.pids);
+	try {
+		const client = await untilAborted(signal, daemonClient);
+		const { units } = await client.request({ op: "list", kind: SERVICE_KIND }, signal);
+		return units.flatMap(unit => unit.pids);
+	} catch (error) {
+		if (error instanceof DaemonNotRunningError) return [];
+		throw error;
+	}
 }
 
+/** The session's services; none while no daemon runs and `daemon.autostart` forbids starting one. */
 export async function listServices(session: ToolSession, signal?: AbortSignal): Promise<UnitSnapshot[]> {
-	const { units } = await request(
-		session,
-		{ op: "list", scope: await sessionScope(session), kind: SERVICE_KIND },
-		signal,
-	);
+	let units: UnitSnapshot[];
+	try {
+		({ units } = await request(
+			session,
+			{ op: "list", scope: await sessionScope(session), kind: SERVICE_KIND },
+			signal,
+		));
+	} catch (error) {
+		if (!(error instanceof DaemonNotRunningError)) throw error;
+		units = [];
+	}
 	const owner = serviceOwner(session);
 	serviceState(session).owned.clear();
 	for (const unit of units) if (unit.owner === owner) track(session, unit);
@@ -439,7 +454,13 @@ export async function startService(
 	// The service is a shell process: the bash tool's shell, with omp's utilities and the mounts
 	// its script makes. A URL directory is entered by that shell; the process starts on the host.
 	const urlCwd = params.cwd !== undefined && isUrlPath(params.cwd) ? params.cwd : undefined;
-	const source = params.seed ? await writeServiceSeed(scope, params.name, params.seed) : undefined;
+	let source: string | undefined;
+	if (params.seed) {
+		// The seed lands beside the daemon's own files: with no daemon to run the service
+		// (`daemon.autostart` off), fail before writing it.
+		await untilAborted(signal, daemonClient);
+		source = await writeServiceSeed(scope, params.name, params.seed);
+	}
 	const proc: ProcSpec = {
 		...shellProcessCommand({
 			command: `${shell.prefix ? `${shell.prefix} ` : ""}${params.command}`,
