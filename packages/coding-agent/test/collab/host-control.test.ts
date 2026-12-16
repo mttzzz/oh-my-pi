@@ -1,7 +1,8 @@
 /**
- * Contract: a full-link guest that asks for `control` in `hello` gets it granted in `welcome` and can list
- * the models, thinking levels and commands through the session's own methods; a view-link guest is never
- * granted it and its requests are refused.
+ * Contract: a full-link guest that asks for `control` in `hello` gets it granted in `welcome` and can list the
+ * models, thinking levels and commands and switch the model and thinking level through the session's own
+ * methods; mutating ops wait until the host finished starting, and a view-link guest is never granted it and
+ * its requests are refused.
  */
 import { afterEach, expect, it, spyOn, vi } from "bun:test";
 import type { MockResponse } from "@oh-my-pi/pi-ai/providers/mock";
@@ -41,7 +42,7 @@ function resultOf(reply: CollabFrame | undefined): CollabControlResult {
 
 it("grants control to a writer that asks, never to a view link, and refuses ungranted requests", async () => {
 	installInMemoryRelay();
-	const { ctx } = controlHost();
+	const { ctx, session } = controlHost();
 	const host = await startHost(ctx);
 	expect((await joinAsking(host, true, ["control", "form-v2"])).capabilities).toEqual(["control"]);
 	expect((await joinAsking(host, true)).capabilities).toBeUndefined();
@@ -55,10 +56,34 @@ it("grants control to a writer that asks, never to a view link, and refuses ungr
 		ok: false,
 		error: "control is disabled on a read-only link",
 	});
+	const before = session.configuredThinkingLevel();
+	expect(await viewer.control({ kind: "set-thinking-level", level: "low" })).toEqual({
+		t: "control-reply",
+		reqId: 2,
+		ok: false,
+		error: "control is disabled on a read-only link",
+	});
+	const current = session.model;
+	if (!current) throw new Error("no current model");
+	expect(await viewer.control({ kind: "set-model", provider: current.provider, modelId: current.id })).toEqual({
+		t: "control-reply",
+		reqId: 3,
+		ok: false,
+		error: "control is disabled on a read-only link",
+	});
+	expect(session.configuredThinkingLevel()).toBe(before);
+	expect(session.model).toBe(current);
 
-	expect(await (await joinAsking(host, true)).control({ kind: "list-models" })).toEqual({
+	const withoutControl = await joinAsking(host, true);
+	expect(await withoutControl.control({ kind: "list-models" })).toEqual({
 		t: "control-reply",
 		reqId: 1,
+		ok: false,
+		error: "control was not granted to this guest",
+	});
+	expect(await withoutControl.control({ kind: "set-thinking-level", level: "low" })).toEqual({
+		t: "control-reply",
+		reqId: 2,
 		ok: false,
 		error: "control was not granted to this guest",
 	});
@@ -106,7 +131,7 @@ it("lists the thinking selectors omp's /effort offers, auto included, and marks 
 	expect(low.current).toBe("low");
 });
 
-it("offers only the thinking selectors under the session's effort ceiling", async () => {
+it("offers and accepts only the thinking selectors under the session's effort ceiling", async () => {
 	installInMemoryRelay();
 	const { ctx, session } = controlHost([], { thinkingLevelCeiling: Effort.Low });
 	const guest = await joinAsking(await startHost(ctx), true, ["control"]);
@@ -117,6 +142,12 @@ it("offers only the thinking selectors under the session's effort ceiling", asyn
 	expect(listed.levels).toEqual(session.getAvailableEffortSelectors());
 	expect(listed.levels).toContain("low");
 	expect(listed.levels).not.toContain(top);
+	const before = session.configuredThinkingLevel();
+	expect(await guest.control({ kind: "set-thinking-level", level: top })).toMatchObject({
+		ok: false,
+		error: `Thinking level not available for the current model: ${top}`,
+	});
+	expect(session.configuredThinkingLevel()).toBe(before);
 });
 
 it("lists the slash commands available on the host", async () => {
@@ -199,10 +230,11 @@ it("refuses malformed and unknown ops, telling a client the host predates an unk
 	});
 });
 
-it("answers read-only ops while the host is still starting up", async () => {
+it("answers read-only ops while the host is starting up, and refuses mutating ops until it is ready", async () => {
 	installInMemoryRelay();
-	const { ctx } = controlHost();
-	const guest = await joinAsking(await startHost(ctx, { guestActionsReady: () => false }), true, ["control"]);
+	const { ctx, session } = controlHost();
+	let ready = false;
+	const guest = await joinAsking(await startHost(ctx, { guestActionsReady: () => ready }), true, ["control"]);
 	const ops: CollabControlOp[] = [
 		{ kind: "list-models" },
 		{ kind: "list-thinking-levels" },
@@ -212,4 +244,79 @@ it("answers read-only ops while the host is still starting up", async () => {
 		const result = resultOf(await guest.control(op));
 		expect(result.kind).toBe(op.kind);
 	}
+
+	const current = session.model;
+	if (!current) throw new Error("no current model");
+	const other = session
+		.getAvailableModels()
+		.find(model => model.provider === current.provider && model.id !== current.id);
+	if (!other) throw new Error("no second model to switch to");
+	expect(await guest.control({ kind: "set-model", provider: other.provider, modelId: other.id })).toMatchObject({
+		ok: false,
+		error: "set-model is unavailable until the host finishes starting up",
+	});
+	expect(session.model?.id).toBe(current.id);
+	const configured = session.configuredThinkingLevel();
+	expect(await guest.control({ kind: "set-thinking-level", level: "auto" })).toMatchObject({
+		ok: false,
+		error: "set-thinking-level is unavailable until the host finishes starting up",
+	});
+	expect(session.configuredThinkingLevel()).toBe(configured);
+
+	ready = true;
+	expect(resultOf(await guest.control({ kind: "set-thinking-level", level: "auto" }))).toEqual({
+		kind: "set-thinking-level",
+		level: "auto",
+	});
+	expect(session.configuredThinkingLevel()).toBe("auto");
+});
+
+it("switches the session's model and thinking level through control replies", async () => {
+	installInMemoryRelay();
+	const { ctx, session } = controlHost();
+	const guest = await joinAsking(await startHost(ctx), true, ["control"]);
+
+	const levels = resultOf(await guest.control({ kind: "list-thinking-levels" }));
+	if (levels.kind !== "list-thinking-levels") throw new Error("wrong result kind");
+	expect(levels.levels).toEqual(session.getAvailableEffortSelectors());
+	expect(resultOf(await guest.control({ kind: "set-thinking-level", level: "auto" }))).toEqual({
+		kind: "set-thinking-level",
+		level: "auto",
+	});
+	expect(session.configuredThinkingLevel()).toBe("auto");
+	// The effective level is a concrete effort while auto is on; the picker must still be told it is `auto`.
+	expect(session.thinkingLevel).not.toBe("auto");
+	const auto = resultOf(await guest.control({ kind: "list-thinking-levels" }));
+	if (auto.kind !== "list-thinking-levels") throw new Error("wrong result kind");
+	expect(auto.current).toBe("auto");
+	const level = auto.levels.find(
+		candidate => candidate !== "off" && candidate !== "auto" && candidate !== auto.current,
+	);
+	if (!level) throw new Error("no other thinking level");
+	expect(resultOf(await guest.control({ kind: "set-thinking-level", level }))).toEqual({
+		kind: "set-thinking-level",
+		level,
+	});
+	expect(String(session.configuredThinkingLevel())).toBe(level);
+	expect(String(session.thinkingLevel)).toBe(level);
+
+	const listed = resultOf(await guest.control({ kind: "list-models" }));
+	if (listed.kind !== "list-models") throw new Error("wrong result kind");
+	expect(listed.current).toEqual({ provider: session.model?.provider ?? "", id: session.model?.id ?? "" });
+	const other = listed.models.find(model => model.provider === "anthropic" && model.id !== listed.current?.id);
+	if (!other) throw new Error("no second model to switch to");
+	expect(resultOf(await guest.control({ kind: "set-model", provider: other.provider, modelId: other.id }))).toEqual({
+		kind: "set-model",
+		model: other,
+	});
+	expect(session.model?.id).toBe(other.id);
+
+	expect(await guest.control({ kind: "set-model", provider: "anthropic", modelId: "no-such-model" })).toMatchObject({
+		ok: false,
+		error: "Model not found: anthropic/no-such-model",
+	});
+	expect(await guest.control({ kind: "set-thinking-level", level: "bogus" })).toMatchObject({
+		ok: false,
+		error: "Thinking level not available for the current model: bogus",
+	});
 });

@@ -344,6 +344,7 @@ export class CollabHost {
 		this.#sessionId = ctx.sessionManager.getSessionId();
 		this.#capabilities = new CollabHostCapabilities({
 			ctx,
+			actionsReady: () => this.#guestActionsReady(),
 			peer: peerId => this.#peers.get(peerId),
 			send: (frame, toPeer) => this.#send(frame, toPeer),
 		});
