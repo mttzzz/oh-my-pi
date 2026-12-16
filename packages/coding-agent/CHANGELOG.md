@@ -5,6 +5,7 @@
 ### Added
 
 - Collab guests see the same `Fallback: <from> -> <to>` warning as the host when a retry fallback switches its model ([#22984](https://github.com/can1357/oh-my-pi/pull/22984) by [@mttzzz](https://github.com/mttzzz))
+- A collab guest that joins within a minute after the host's relay connection came back is told `Collab relay reconnected`, while the host terminal keeps its one status line for it
 
 ## [19.7.1] - 2026-12-17
 

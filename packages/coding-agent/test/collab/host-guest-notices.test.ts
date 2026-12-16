@@ -3,15 +3,17 @@
  * same text. No wire event carries `retry_fallback_applied`, so the host sends that text to guests as a `warning`
  * notice without a source, which a guest draws as the host does. The session never gets the notice: the host
  * terminal would draw the warning a second time. The terminal draws nothing for `retry_fallback_succeeded`, so
- * guests are told nothing for it.
+ * guests are told nothing for it. A host relay reconnect reaches each guest that joins within a minute of it, once,
+ * as a `collab` notice; the reconnect dropped every guest and the room is empty when it happens.
  */
-import { afterEach, expect, it } from "bun:test";
-import type { CollabFrame } from "@oh-my-pi/pi-coding-agent/collab/protocol";
+import { afterEach, expect, it, setSystemTime } from "bun:test";
+import { COLLAB_PROTO, type CollabFrame } from "@oh-my-pi/pi-coding-agent/collab/protocol";
 import { cleanupCollab, hostFixture, startHost } from "../helpers/ucodingagen12";
 import { installInMemoryRelay } from "./helpers/in-memory-relay";
-import { waitFor } from "./helpers/throttled-host";
+import { instrumentRelay, waitFor } from "./helpers/throttled-host";
 
 afterEach(async () => {
+	setSystemTime();
 	await cleanupCollab();
 });
 
@@ -28,6 +30,15 @@ const fallbackNotices = (frames: CollabFrame[]) =>
 const welcomed = (frames: CollabFrame[]) => frames.some(frame => frame.t === "welcome");
 const closed = (frames: CollabFrame[]) =>
 	frames.some(frame => frame.t === "event" && frame.event.type === "notice" && frame.event.source === "test");
+const RECONNECTED = "collab: Collab relay reconnected";
+/** The notices a guest was sent, as `source: text`. */
+const notices = (frames: CollabFrame[]) =>
+	frames.flatMap(frame =>
+		frame.t === "event" && frame.event.type === "notice" ? [`${frame.event.source}: ${frame.event.message}`] : [],
+	);
+/** A guest's join notice follows its welcome (and anything the host sends right behind it) on the same queue. */
+const joined = (frames: CollabFrame[], name: string) =>
+	notices(frames).filter(notice => notice.includes(`${name} joined the collab session`)).length;
 
 it("tells every guest what the host terminal says when a retry fallback switches models, and nothing when it succeeds", async () => {
 	installInMemoryRelay();
@@ -58,4 +69,37 @@ it("tells every guest what the host terminal says when a retry fallback switches
 	expect(fallbackNotices(phone.frames)).toStrictEqual([warning]);
 	expect(fallbackNotices(laptop.frames)).toStrictEqual([warning]);
 	expect(seen.notices.filter(notice => notice.includes("Fallback"))).toEqual([]);
+}, 20_000);
+
+it("tells a guest that joins after the relay connection came back, once", async () => {
+	const probe = instrumentRelay(installInMemoryRelay(), { throttle: false });
+	const { ctx, seen } = hostFixture();
+	const { host, join } = await startHost(ctx);
+
+	const early = join("early");
+	await waitFor(() => joined(early.frames, "early") === 1, "the first guest was not welcomed");
+	expect(notices(early.frames)).not.toContain(RECONNECTED);
+	early.socket.close();
+
+	// The relay destroys the room with the host's connection; the host comes back into a fresh, empty one.
+	probe.hostSocket().close();
+	await waitFor(() => !host.relayConnected, "the host did not see the relay disconnect");
+	await waitFor(() => host.relayConnected, "the host did not reconnect to the relay", 8_000);
+
+	const late = join("late");
+	await waitFor(() => joined(late.frames, "late") === 1, "the guest that joined after the reconnect was not welcomed");
+	expect(notices(late.frames).filter(notice => notice === RECONNECTED)).toHaveLength(1);
+
+	// A guest that says hello again inside the room is resyncing, not rejoining: it is not told twice.
+	late.socket.send({ t: "hello", proto: COLLAB_PROTO, name: "late" });
+	await waitFor(() => joined(late.frames, "late") === 2, "the resyncing guest was not welcomed again");
+	expect(notices(late.frames).filter(notice => notice === RECONNECTED)).toHaveLength(1);
+
+	// Well after the reconnect a new guest has nothing to hear of it.
+	setSystemTime(new Date(Date.now() + 61_000));
+	const stale = join("stale");
+	await waitFor(() => joined(stale.frames, "stale") === 1, "the guest that joined long after was not welcomed");
+	expect(notices(stale.frames)).not.toContain(RECONNECTED);
+	// Not through `session.emitNotice`, which would draw it in the host terminal next to its own status line.
+	expect(seen.notices.filter(notice => notice.includes("relay reconnected"))).toEqual([]);
 }, 20_000);

@@ -94,6 +94,14 @@ const STATE_DEBOUNCE_MS = 100;
 const AGENTS_DEBOUNCE_MS = 100;
 /** Retry period for a resync notice the queue refused; a shed guest has no timer of its own. */
 const RESYNC_RETRY_MS = 1_000;
+/**
+ * How long after the host's relay connection came back a guest that joins is still told so. A reconnect lands in
+ * a room the relay recreated, so every guest it dropped joins again afterwards, each retrying at most every 30 s
+ * (±25%): a minute holds them all.
+ */
+const RELAY_RECONNECT_NOTICE_MS = 60_000;
+/** What the host's terminal says once the relay connection is back, and what a guest that joins soon after is told. */
+const RELAY_RECONNECTED_MESSAGE = "Collab relay reconnected";
 const STREAMING_STATE_INTERVAL_MS = 2000;
 const WELCOME_IMAGE_STRIP_THRESHOLD = 24 * 1024 * 1024;
 const WIRE_AGENT_EVENT_TYPES: Record<WireAgentEvent["type"], true> = {
@@ -286,6 +294,8 @@ export class CollabHost {
 	readonly #onEnded: (() => void) | undefined;
 	readonly #access: CollabAccess;
 	#relayConnected = false;
+	/** When the relay connection last came back after a drop; a guest welcomed soon after is told of it. */
+	#relayReconnectedAt: number | undefined;
 	#registryPublication: CollabHostPublication | null = null;
 	/** Publication still being created; teardown awaits and withdraws it. */
 	#pendingPublication: Promise<CollabHostPublication | null> | null = null;
@@ -571,7 +581,10 @@ export class CollabHost {
 		socket.onOpen = () => {
 			this.#relayConnected = true;
 			if (opened) {
-				if (!this.ending) this.#ctx.showStatus("Collab relay reconnected", relayStatus);
+				if (!this.ending) {
+					this.#ctx.showStatus(RELAY_RECONNECTED_MESSAGE, relayStatus);
+					this.#relayReconnectedAt = Date.now();
+				}
 			} else {
 				opened = true;
 				firstOpen.resolve();
@@ -1066,6 +1079,8 @@ export class CollabHost {
 		// may predate this welcome; with no other peer to keep current, the welcome
 		// becomes the baseline.
 		if (firstPeer) this.#lastStateJson = JSON.stringify(state);
+		// A guest already registered is resyncing inside the room, which no reconnect dropped it from.
+		if (!registered) this.#tellRelayReconnected(fromPeer);
 		if (canWrite) {
 			for (const pending of replayed) pending.recipients.add(fromPeer);
 		} else {
@@ -1079,6 +1094,23 @@ export class CollabHost {
 		);
 		this.#updateStatusSegment();
 		this.#scheduleStateBroadcast();
+	}
+
+	/**
+	 * The terminal shows {@link RELAY_RECONNECTED_MESSAGE} the moment the relay connection is back, but the room is
+	 * empty then (the relay recreated it and dropped every guest), so a guest welcomed within
+	 * {@link RELAY_RECONNECT_NOTICE_MS} of it is told instead, once, right behind its welcome.
+	 */
+	#tellRelayReconnected(peerId: number): void {
+		const at = this.#relayReconnectedAt;
+		if (at === undefined || Date.now() - at > RELAY_RECONNECT_NOTICE_MS) return;
+		this.#send(
+			{
+				t: "event",
+				event: { type: "notice", level: "info", message: RELAY_RECONNECTED_MESSAGE, source: "collab" },
+			},
+			peerId,
+		);
 	}
 
 	/**
