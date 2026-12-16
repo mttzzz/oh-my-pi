@@ -5,6 +5,7 @@
 ### Added
 
 - `omp usage accounts --json` now lists every stored credential with its `credentialId`, type, identity fields, a controlled disabled reason code and `blockedUntilMs` while blocked, so scripts and host apps can target accounts without reading tokens ([#18805](https://github.com/can1357/oh-my-pi/issues/18805), [#23164](https://github.com/can1357/oh-my-pi/pull/23164) by [@mttzzz](https://github.com/mttzzz))
+- Added `omp auth remove <id|email> [--yes]`: removes one stored credential by its `omp usage accounts --json` `credentialId` or email address, including an account omp disabled itself (marked `deleted by user` like `/logout`, so it leaves every account list); it asks on a terminal and needs `--yes` without one
 
 ## [19.7.1] - 2026-12-17
 

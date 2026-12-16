@@ -528,6 +528,7 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 	#insertStmt: Statement;
 	#updateStmt: Statement;
 	#deleteStmt: Statement;
+	#deleteDisabledStmt: Statement;
 	#deleteByProviderStmt: Statement;
 	#hardDeleteStmt: Statement;
 	#getCacheStmt: Statement;
@@ -599,6 +600,12 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 			);
 			this.#deleteStmt = prepare(
 				`UPDATE auth_credentials SET disabled_cause = ?, updated_at = ${SQLITE_NOW_EPOCH} WHERE id = ? AND disabled_cause IS NULL`,
+			);
+			// Only a tombstone is re-marked: an active row belongs to deleteStmt, and a row that already carries the
+			// cause is left alone, since an identical write would bump `updated_at` and the auth revision and make
+			// every peer reload.
+			this.#deleteDisabledStmt = prepare(
+				`UPDATE auth_credentials SET disabled_cause = ?, updated_at = ${SQLITE_NOW_EPOCH} WHERE id = ? AND provider = ? AND disabled_cause IS NOT NULL AND disabled_cause <> ?`,
 			);
 			this.#deleteByProviderStmt = prepare(
 				`UPDATE auth_credentials SET disabled_cause = ?, updated_at = ${SQLITE_NOW_EPOCH} WHERE provider = ? AND disabled_cause IS NULL`,
@@ -2080,6 +2087,12 @@ export class SqliteAuthCredentialStore implements AuthCredentialStore {
 			// Ignore delete failures
 			return false;
 		}
+	}
+
+	// No catch, unlike deleteAuthCredential: callers read false as "the row is gone", which a failed write is not.
+	async deleteDisabledAuthCredential(provider: string, id: number, disabledCause: string): Promise<boolean> {
+		const cause = normalizeDisabledCause(disabledCause);
+		return this.#deleteDisabledStmt.run(cause, id, provider, cause).changes > 0;
 	}
 
 	/**

@@ -56,6 +56,14 @@ export interface CredentialRowStore {
 	 * Remote stores await broker persistence before updating their snapshot.
 	 */
 	deleteAuthCredential(id: number, disabledCause: string): Promise<boolean>;
+	/**
+	 * Re-mark one disabled row of `provider` with `disabledCause`: how a user removes an account omp itself disabled
+	 * (a refresh that failed for good, a grant the provider revoked), which {@link CredentialRowStore.deleteAuthCredential}
+	 * cannot do because the row is no longer active. The row stays a tombstone, so nothing is hard-deleted. Returns false
+	 * when the row is absent, active, of another provider, or already carries `disabledCause`.
+	 * Optional: a remote store has no way to write a tombstone's cause.
+	 */
+	deleteDisabledAuthCredential?(provider: string, id: number, disabledCause: string): Promise<boolean>;
 	tryDisableAuthCredentialIfMatches(
 		id: number,
 		expectedData: string,

@@ -8,7 +8,10 @@
  * account, an imported API key replaces the provider's stored API key, and
  * everything else is kept. `omp auth key` prints the master key that encrypts
  * `agent.db`; `omp auth key <key|->` installs one and re-encrypts under it.
+ * `omp auth remove <id|email>` deletes one stored credential — an active
+ * account or one omp disabled itself — the way `/logout` does.
  */
+import * as readline from "node:readline";
 import {
 	type AuthCredential,
 	type AuthCredentialStore,
@@ -24,9 +27,15 @@ import { openLocalAuthCredentialStore } from "@oh-my-pi/pi-ai/auth-broker";
 import { readCredentialMasterKey } from "@oh-my-pi/pi-ai/auth/credential-cipher";
 import { getAgentDbPath, isEnoent, isRecord } from "@oh-my-pi/pi-utils";
 import chalk from "@oh-my-pi/pi-utils/chalk";
-import { Args, CliUsageError, Command } from "@oh-my-pi/pi-utils/cli";
+import { Args, CliUsageError, Command, Flags } from "@oh-my-pi/pi-utils/cli";
+import { providerDisplayName } from "@oh-my-pi/pi-catalog/compat/auth";
+import { collectCredentialInventory, type UsageAccountRow } from "../cli/credential-inventory";
 import { authHelp as commandHelp } from "../cli/command-help";
+import { promptLine } from "../cli/oauth-terminal";
+import { Settings } from "../config/settings";
+import { discoverAuthStorage } from "../sdk";
 import { resolveAuthBrokerConfig } from "../session/auth-broker-config";
+import { oneLine } from "../slash-commands/helpers/reset-usage";
 
 /** Format version of the `omp auth export` document. */
 export const AUTH_EXPORT_VERSION = 1;
@@ -168,6 +177,129 @@ export async function importAuthCredentials(
 	return { imported: data.credentials.length, providers: [...byProvider.keys()] };
 }
 
+/** A remove failure reported as one red line and a non-zero exit, not a stack trace. */
+class AuthRemoveError extends Error {}
+
+/** Short name of a stored credential for `omp auth remove` messages; never includes token material. */
+function removeAccountLabel(row: UsageAccountRow): string {
+	if (row.type === "api_key") return `${providerDisplayName(row.provider)} API key`;
+	return row.email ?? row.accountId ?? row.projectId ?? row.enterpriseUrl ?? "OAuth account";
+}
+
+function describeRemoveAccount(row: UsageAccountRow): string {
+	const label = removeAccountLabel(row);
+	const org = row.orgName ?? row.orgId;
+	const detail = row.type === "oauth" && org && org !== label ? `${label} (${org})` : label;
+	return `#${row.credentialId} ${oneLine(providerDisplayName(row.provider))} · ${oneLine(detail)}`;
+}
+
+function removeNotFound(what: string, rows: readonly UsageAccountRow[]): string {
+	if (rows.length === 0) return `${what} No stored accounts. Run \`omp login\` to add one.`;
+	return `${what} Stored accounts: ${rows.map(describeRemoveAccount).join(", ")}.`;
+}
+
+/** Resolve the one stored credential a credential id (`26` or `#26`) or an email address names. */
+function selectRemoveTarget(rows: readonly UsageAccountRow[], selector: string): UsageAccountRow {
+	const token = selector.trim();
+	const idMatch = /^#?(\d+)$/.exec(token);
+	if (idMatch) {
+		const id = Number(idMatch[1]);
+		const row = rows.find(candidate => candidate.credentialId === id);
+		if (row) return row;
+		throw new AuthRemoveError(removeNotFound(`No stored account has id ${id}.`, rows));
+	}
+	if (token.includes("@")) {
+		const wanted = token.toLowerCase();
+		const matches = rows.filter(row => row.email?.toLowerCase() === wanted);
+		if (matches.length === 1) return matches[0]!;
+		if (matches.length > 1) {
+			throw new AuthRemoveError(
+				`${oneLine(token)} names ${matches.length} accounts (${matches.map(describeRemoveAccount).join(", ")}); pass a credential id to pick one.`,
+			);
+		}
+		throw new AuthRemoveError(removeNotFound(`No stored account has the email ${oneLine(token)}.`, rows));
+	}
+	const provider = [...new Set(rows.map(row => row.provider))].find(
+		candidate => candidate.toLowerCase() === token.toLowerCase(),
+	);
+	if (provider !== undefined) {
+		const candidates = rows.filter(row => row.provider === provider);
+		throw new AuthRemoveError(
+			`${oneLine(token)} names a provider; remove deletes exactly one account. Pass a credential id or an email address: ${candidates
+				.map(describeRemoveAccount)
+				.join(", ")}.`,
+		);
+	}
+	throw new AuthRemoveError(removeNotFound(`No stored account matches ${oneLine(token)}.`, rows));
+}
+
+/**
+ * `omp auth remove <id|email> [--yes]`: delete one stored credential the way `/logout` does — it leaves rotation
+ * in every running omp and its row becomes a `deleted by user` tombstone; the provider's own sign-in is not
+ * revoked. An account omp itself disabled (shown on `omp usage` and `omp usage accounts --json` as disabled) is
+ * removable by its id or email too. A store that cannot rewrite tombstones (an auth broker) refuses that removal.
+ */
+export async function runAuthRemove(target: string | undefined, options: { yes?: boolean } = {}): Promise<void> {
+	const selector = target?.trim();
+	if (!selector) throw new CliUsageError("Missing account. Usage: omp auth remove <id|email> [--yes]");
+	const settings = await Settings.loadReadOnly();
+	const authStorage = await discoverAuthStorage(undefined, { settings });
+	try {
+		// A broker client may hold a disk-cached snapshot; re-read before resolving a target.
+		try {
+			await authStorage.credentials.revalidate();
+		} catch {
+			// An offline broker keeps its snapshot, which stale identities beat no output.
+		}
+		const rows = await collectCredentialInventory(authStorage);
+		const row = selectRemoveTarget(rows, selector);
+		const disabledCause = row.disabled?.cause;
+		const name = oneLine(removeAccountLabel(row));
+		if (!options.yes) {
+			if (process.stdin.isTTY !== true || process.stdout.isTTY !== true) {
+				throw new AuthRemoveError(
+					`Not removing #${row.credentialId} ${name}: confirming needs a terminal. Pass --yes to remove it without asking.`,
+				);
+			}
+			const rl = readline.createInterface({ input: process.stdin, output: process.stdout });
+			let answer = "";
+			try {
+				answer = await promptLine(
+					rl,
+					disabledCause
+						? `Remove #${row.credentialId} ${name} from omp? It is already out of rotation (${disabledCause}); removing takes it off the lists, and adding it back needs a new login. [y/N] `
+						: `Remove #${row.credentialId} ${name} from omp? It leaves rotation in every running omp; adding it back needs a new login. [y/N] `,
+				);
+			} catch {
+				// Ctrl-C, Escape or a closed stdin is no yes; the cursor still sits on the question's line.
+				process.stdout.write("\n");
+			} finally {
+				rl.close();
+			}
+			if (!/^y(es)?$/i.test(answer.trim())) {
+				throw new AuthRemoveError(`Cancelled: #${row.credentialId} ${name} was not removed.`);
+			}
+		}
+		if (!(await authStorage.credentials.removeById(row.provider, row.credentialId))) {
+			throw new AuthRemoveError(
+				disabledCause
+					? `#${row.credentialId} ${name} is gone (another omp removed it first), or this credential store cannot remove disabled accounts.`
+					: `#${row.credentialId} ${name} is no longer stored: another omp removed it first.`,
+			);
+		}
+		process.stdout.write(`Removed #${row.credentialId} ${name}\n`);
+	} catch (error) {
+		if (error instanceof AuthRemoveError) {
+			process.stderr.write(`${chalk.red(`error: ${error.message}`)}\n`);
+			process.exitCode = 1;
+			return;
+		}
+		throw error;
+	} finally {
+		authStorage.close();
+	}
+}
+
 /**
  * `omp auth key`: print the credential master key from the OS vault, or, given
  * a key (or `-` to read it from stdin), make it this machine's key and re-seal
@@ -219,28 +351,37 @@ export default class Auth extends Command {
 
 	static args = {
 		action: Args.string({
-			description: "export, import, or key",
+			description: "export, import, key, or remove",
 			required: true,
-			options: ["export", "import", "key"],
+			options: ["export", "import", "key", "remove"],
 		}),
 		file: Args.string({
 			description:
-				"File written by `omp auth export`, or - for stdin (import); a new master key, or - for stdin (key)",
+				"File written by `omp auth export`, or - for stdin (import); a new master key, or - for stdin (key); credential id or email address (remove)",
 			required: false,
 		}),
+	};
+
+	static flags = {
+		yes: Flags.boolean({ char: "y", description: "Remove the account without asking for confirmation (remove)" }),
 	};
 
 	static examples = [
 		"# Write every stored credential to a file (keep it secret)\n  omp auth export > credentials.json",
 		"# Merge them into this machine's credential store\n  omp auth import credentials.json",
 		"# Copy credentials to another machine over SSH\n  omp auth export | ssh host omp auth import -",
+		"# Remove one stored credential by its id or email (ids come from `omp usage accounts --json`)\n  omp auth remove 26 --yes",
+		"# Remove an account omp itself disabled (shown as disabled on `omp usage`)\n  omp auth remove old@example.com",
 		"# Print the master key that encrypts this machine's agent.db (keep it secret)\n  omp auth key",
 		"# Give another machine the same master key, re-encrypting its stored credentials\n  omp auth key | ssh host omp auth key -",
 	];
 
 	async run(): Promise<void> {
-		const { args, argv } = await this.parse(Auth);
+		const { args, argv, flags } = await this.parse(Auth);
 		const action = args.action;
+		if (flags.yes && action !== "remove") {
+			throw new CliUsageError(`--yes does not apply to \`omp auth ${action}\`.`);
+		}
 		if (action === "export" && argv.length > 1) {
 			throw new CliUsageError(`Unexpected argument "${argv[1]}". Usage: omp auth export`);
 		}
@@ -253,9 +394,16 @@ export default class Auth extends Command {
 		if (action === "key" && argv.length > 2) {
 			throw new CliUsageError(`Unexpected argument "${argv[2]}". Usage: omp auth key [<key>|-]`);
 		}
+		if (action === "remove" && argv.length > 2) {
+			throw new CliUsageError(`Unexpected argument "${argv[2]}". Usage: omp auth remove <id|email> [--yes]`);
+		}
 		// The master key protects this machine's agent.db, broker or not.
 		if (action === "key") {
 			await runKey(args.file);
+			return;
+		}
+		if (action === "remove") {
+			await runAuthRemove(args.file, { yes: flags.yes === true });
 			return;
 		}
 

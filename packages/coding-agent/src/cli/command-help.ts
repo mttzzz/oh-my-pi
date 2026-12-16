@@ -13,7 +13,7 @@ export const anonymizeHelp = {
 
 export const authHelp = {
 	description:
-		"Export or import stored provider credentials (API keys and OAuth logins) as JSON, or show or set the key that encrypts them",
+		"Export, import, or remove stored provider credentials (API keys and OAuth logins), or show or set the key that encrypts them",
 } satisfies CommandMetadata;
 
 export const authBrokerHelp = {

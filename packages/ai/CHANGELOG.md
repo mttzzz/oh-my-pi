@@ -5,6 +5,7 @@
 ### Added
 
 - Disabled credential tombstones returned by `AuthStorage.credentials.listDisabled()` now include the credential's token-free `identityKey` and honor the broker client's account-pool visibility ([#23164](https://github.com/can1357/oh-my-pi/pull/23164) by [@mttzzz](https://github.com/mttzzz))
+- `AuthStorage.credentials.removeById` also removes an account omp disabled itself by re-marking its tombstone `deleted by user` so it leaves the account lists; a store without tombstone support (an auth broker) returns `false`
 
 ## [19.7.1] - 2026-12-17
 

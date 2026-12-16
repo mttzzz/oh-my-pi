@@ -57,6 +57,8 @@ Use the interactive slash commands inside a session:
 
 Outside a session, `omp login [<provider>]` runs the same login from the terminal, including extension-registered providers: it prints the auth URL (and opens it in your browser), reads any prompts from stdin, and saves to the same store sessions use — local `agent.db`, or the configured auth broker. Without a provider it shows a numbered picker. Successful login refreshes that provider's model catalog online so newly unlocked models are visible.
 
+To remove one stored credential from the terminal, run `omp auth remove <id|email> [--yes]` (`omp usage accounts --json` lists each credential's `credentialId` and `email`). It deletes the account the way `/logout` does, asks for confirmation on a terminal (`--yes` skips it), and also removes an account omp disabled itself (marked `deleted by user` so it leaves the account lists); the provider's sign-in is not revoked.
+
 For headless or remote setups backed by a shared auth broker, the CLI exposes `omp auth-broker login <provider>` / `omp auth-broker logout` (and `status`, `list`, `import`, `migrate`). See [Secrets and credentials](./secrets.md) for the broker model.
 
 When a model has no credentials, `omp` tells you to run `/login` or set the provider's environment variable.

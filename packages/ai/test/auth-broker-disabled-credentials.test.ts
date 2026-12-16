@@ -180,6 +180,51 @@ describe("disabled credential tombstones", () => {
 		expect((await store.listDisabledCredentials("anthropic"))[0]?.cause).toBe("original cause");
 	});
 
+	test("removeById re-marks a disabled tombstone deleted by user, leaving active rows and other providers alone", async () => {
+		const held = await saveDisabled("anthropic", mintOAuth("held@example.test"));
+		const sibling = await saveDisabled("anthropic", mintOAuth("sibling@example.test"));
+		const codex = await saveDisabled("openai-codex", mintOAuth("codex@example.test"));
+		const causes = async () => (await store.listDisabledCredentials()).map(row => [row.id, row.cause]);
+		const unchanged: Array<[number, string]> = [
+			[held, "deleted by user"],
+			[sibling, DISABLE_CAUSE],
+			[codex, DISABLE_CAUSE],
+		];
+
+		expect(await storage.credentials.removeById("anthropic", held)).toBe(true);
+		expect(await causes()).toEqual(unchanged);
+
+		// A repeated removal, another provider's tombstone under this provider, and an unknown id change nothing.
+		expect(await storage.credentials.removeById("anthropic", held)).toBe(false);
+		expect(await storage.credentials.removeById("anthropic", codex)).toBe(false);
+		expect(await storage.credentials.removeById("anthropic", 9_999)).toBe(false);
+		expect(await causes()).toEqual(unchanged);
+
+		// An active row the store holds but this pool has not loaded is never re-marked as a tombstone.
+		await store.saveOAuth("anthropic", mintOAuth("unloaded@example.test"));
+		const unloaded = store.listAuthCredentials("anthropic")[0]!.id;
+		expect(await storage.credentials.removeById("anthropic", unloaded)).toBe(false);
+		expect(store.listAuthCredentials("anthropic").map(row => row.id)).toContain(unloaded);
+
+		// An active row removes through the active path, ending as the same `deleted by user` tombstone.
+		await storage.credentials.set("fireworks", [mintOAuth("live@example.test")]);
+		const live = storage.credentials.list("fireworks")[0]!.id;
+		expect(await storage.credentials.removeById("fireworks", live)).toBe(true);
+		expect(storage.credentials.list("fireworks")).toEqual([]);
+		expect((await store.listDisabledCredentials("fireworks")).map(row => [row.id, row.cause])).toEqual([
+			[live, "deleted by user"],
+		]);
+	});
+
+	test("a broker store cannot remove a disabled tombstone and reports false without changing it", async () => {
+		const held = await saveDisabled("anthropic", mintOAuth("held@example.test"));
+		const remote = await connectClient();
+		expect(await remote.credentials.removeById("anthropic", held)).toBe(false);
+		expect((await store.listDisabledCredentials("anthropic")).map(row => [row.id, row.cause])).toEqual([
+			[held, DISABLE_CAUSE],
+		]);
+	});
+
 	test("re-login to an identity-less MCP OAuth server purges its tombstone, never an identified one", async () => {
 		const provider = "mcp_oauth:profile:default:https://mcp.example.test/mcp";
 		await saveDisabled(provider, mintOAuth(undefined, "old"), "oauth refresh failed: Grant not found");

@@ -26,6 +26,8 @@ import type { UsageCredential } from "../usage";
 
 const OAUTH_BEARER_FINGERPRINT_HISTORY_LIMIT = 8;
 const MAX_PENDING_DISABLED_EVENTS = 32;
+/** Cause of a row the user removed: account lists drop tombstones that carry it, so a removed account leaves them. */
+const DELETED_BY_USER_CAUSE = "deleted by user";
 
 /** SHA-256 bearer fingerprint, so superseded OAuth token bytes never enter the identity cache. */
 function fingerprintOAuthBearer(bearer: string): string {
@@ -706,20 +708,28 @@ export class CredentialPool implements CredentialsApi {
 	 * Remove credential for a provider.
 	 */
 	async remove(provider: string): Promise<void> {
-		await this.#store.deleteAuthCredentials(provider, "deleted by user");
+		await this.#store.deleteAuthCredentials(provider, DELETED_BY_USER_CAUSE);
 		this.replace(provider, []);
 		this.reset(provider);
 	}
 
 	/**
-	 * Remove one stored credential for a provider.
+	 * Remove one stored credential for a provider. An id that is no active credential of `provider` may name a disabled
+	 * row omp itself tore down (a refresh that failed for good, a grant the provider revoked): that row is marked
+	 * `deleted by user` too, which drops it from the account lists. It is already out of rotation, so no in-memory
+	 * state changes. Resolves false when no such row exists, the row is already deleted, or the store cannot remove
+	 * disabled rows (an auth broker).
 	 */
 	async removeById(provider: string, credentialId: number): Promise<boolean> {
 		const entries = this.entries(provider);
 		const index = entries.findIndex(entry => entry.id === credentialId);
-		if (index === -1) return false;
+		if (index === -1) {
+			return (
+				(await this.#store.deleteDisabledAuthCredential?.(provider, credentialId, DELETED_BY_USER_CAUSE)) ?? false
+			);
+		}
 		const remainingEntries = entries.filter((_entry, entryIndex) => entryIndex !== index);
-		const deleted = await this.#store.deleteAuthCredential(credentialId, "deleted by user");
+		const deleted = await this.#store.deleteAuthCredential(credentialId, DELETED_BY_USER_CAUSE);
 		if (!deleted) return false;
 		this.replace(provider, remainingEntries);
 		this.reset(provider);

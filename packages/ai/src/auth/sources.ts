@@ -453,6 +453,7 @@ export class SourcedCredentialStore implements AuthCredentialStore {
 	readonly pollExternalChanges?: CredentialRowStore["pollExternalChanges"];
 	readonly acknowledgeLocalChanges?: CredentialRowStore["acknowledgeLocalChanges"];
 	readonly listDisabledCredentials?: CredentialRowStore["listDisabledCredentials"];
+	readonly deleteDisabledAuthCredential?: CredentialRowStore["deleteDisabledAuthCredential"];
 	readonly tryUpdateAuthCredentialIfMatches?: CredentialRowStore["tryUpdateAuthCredentialIfMatches"];
 	readonly deleteCachePrefix?: CredentialCacheStore["deleteCachePrefix"];
 
@@ -539,6 +540,15 @@ export class SourcedCredentialStore implements AuthCredentialStore {
 				isLentId(id)
 					? sources.updateIfMatches(id, expectedData, credential)
 					: base.tryUpdateAuthCredentialIfMatches(id, expectedData, credential, lease);
+		}
+
+		if (has(base, "deleteDisabledAuthCredential")) {
+			this.deleteDisabledAuthCredential = (provider, id, disabledCause) => {
+				if (isLentId(id)) return Promise.resolve(false);
+				const fn = base.deleteDisabledAuthCredential;
+				if (typeof fn !== "function") return Promise.resolve(false);
+				return fn.call(base, provider, id, disabledCause);
+			};
 		}
 
 		// A store that persists blocks keeps lent logins' blocks in memory instead.
