@@ -6,6 +6,7 @@
 
 - Added collab capability negotiation (`hello.capabilities`, `welcome.capabilities`) and the read-only `control` guest capability: the `control` and `control-reply` frames, `CollabCapability`, `CollabControlOp`, `CollabControlResult`, `CollabModelInfo` and `CollabCommandInfo` ([#23178](https://github.com/can1357/oh-my-pi/pull/23178) by [@mttzzz](https://github.com/mttzzz))
 - Added the `set-model` and `set-thinking-level` collab `control` ops and their results
+- The `welcome` frame gains `controlOps`, the `CollabControlOp` kinds the host runs, with the `control` capability
 
 ## [19.7.1] - 2026-12-17
 

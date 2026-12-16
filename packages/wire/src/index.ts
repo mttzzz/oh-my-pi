@@ -404,8 +404,8 @@ export interface TranscriptFileIdentity {
  * need to know its frames.
  *
  * - `control`: `control` requests list and switch the models and thinking levels
- *   and list commands, through the same session methods RPC mode's commands call.
- *   Needs the write token.
+ *   and list commands, through the same session methods RPC mode's commands call;
+ *   the welcome names the ops the host runs in `controlOps`. Needs the write token.
  */
 export type CollabCapability = "control";
 
@@ -511,6 +511,11 @@ export type HostFrame =
 			 * host grants it. Absent when it grants none.
 			 */
 			capabilities?: CollabCapability[];
+			/**
+			 * The `control` op kinds this host runs, when `control` was granted; absent otherwise. A host that predates
+			 * the list leaves it out and answers an op it does not know with `unknown control op`.
+			 */
+			controlOps?: CollabControlOp["kind"][];
 	  }
 	/**
 	 * Targeted snapshot fragment delivered after `welcome`. Hosts split the

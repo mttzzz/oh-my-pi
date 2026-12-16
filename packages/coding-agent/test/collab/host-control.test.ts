@@ -230,6 +230,24 @@ it("refuses malformed and unknown ops, telling a client the host predates an unk
 	});
 });
 
+it("names the ops it runs in the welcome of a guest granted control, each one an op it answers", async () => {
+	installInMemoryRelay();
+	const { ctx } = controlHost();
+	const host = await startHost(ctx);
+	const guest = await joinAsking(host, true, ["control"]);
+	const ops = guest.controlOps ?? [];
+
+	expect(ops).toEqual(expect.arrayContaining(["list-models", "list-thinking-levels", "list-commands"]));
+	for (const kind of ops) {
+		expect(await guest.control({ kind } as CollabControlOp)).not.toMatchObject({
+			error: expect.stringContaining("unknown control op"),
+		});
+	}
+	expect((await joinAsking(host, true)).controlOps).toBeUndefined();
+	expect((await joinAsking(host, true, ["form-v2"])).controlOps).toBeUndefined();
+	expect((await joinAsking(host, false, ["control"])).controlOps).toBeUndefined();
+});
+
 it("answers read-only ops while the host is starting up, and refuses mutating ops until it is ready", async () => {
 	installInMemoryRelay();
 	const { ctx, session } = controlHost();

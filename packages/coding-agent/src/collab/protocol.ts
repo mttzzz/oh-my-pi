@@ -11,6 +11,7 @@ import type { ImageContent } from "@oh-my-pi/pi-ai";
 import type {
 	BusChannel,
 	CollabCapability,
+	CollabControlOp,
 	CollabControlResult,
 	CollabUiRequest,
 	GuestFrame,
@@ -90,6 +91,8 @@ export type CollabFrame =
 			readOnly?: boolean;
 			/** The capabilities the guest asked for in `hello.capabilities` that this host grants it. */
 			capabilities?: CollabCapability[];
+			/** The `control` op kinds this host runs, when `control` was granted; absent otherwise. */
+			controlOps?: CollabControlOp["kind"][];
 	  }
 	/**
 	 * Targeted snapshot fragment delivered after `welcome`. Splits a large

@@ -141,6 +141,9 @@ const CONTROL_OPS: { [K in CollabControlOp["kind"]]: ControlEntry<K> } = {
 	},
 };
 
+/** The `control` op kinds this host runs: the `controlOps` of a welcome that grants `control`. */
+export const CONTROL_OP_KINDS = Object.keys(CONTROL_OPS) as CollabControlOp["kind"][];
+
 function isControlOpKind(kind: unknown): kind is CollabControlOp["kind"] {
 	return typeof kind === "string" && Object.hasOwn(CONTROL_OPS, kind);
 }

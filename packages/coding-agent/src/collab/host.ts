@@ -34,7 +34,7 @@ import type { SessionEntry as StoredSessionEntry } from "../session/session-entr
 import { TASK_SUBAGENT_LIFECYCLE_CHANNEL, TASK_SUBAGENT_PROGRESS_CHANNEL } from "../task/types";
 import { generateRoomKey, generateWriteToken, importRoomKey } from "./crypto";
 import { collabDisplayName } from "./display-name";
-import { CollabHostCapabilities, grantCapabilities } from "./host-capabilities";
+import { CollabHostCapabilities, CONTROL_OP_KINDS, grantCapabilities } from "./host-capabilities";
 import {
 	type AgentSnapshot,
 	COLLAB_PROMPT_MESSAGE_TYPE,
@@ -1060,6 +1060,7 @@ export class CollabHost {
 			entryCount: snapshotEntries.json.length,
 			readOnly: canWrite ? undefined : true,
 			capabilities: granted.size > 0 ? [...granted] : undefined,
+			controlOps: granted.has("control") ? CONTROL_OP_KINDS : undefined,
 		});
 		// Welcome, chunks and replayed asks are one queue entry: up to
 		// MAX_PENDING_UI_REQUESTS asks would exceed the peer's share on their own.

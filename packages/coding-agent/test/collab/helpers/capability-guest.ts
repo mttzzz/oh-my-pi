@@ -20,6 +20,8 @@ export interface CapabilityGuest {
 	frames: CollabFrame[];
 	/** `welcome.capabilities`: what the host granted. */
 	capabilities: CollabCapability[] | undefined;
+	/** `welcome.controlOps`: the control ops the host runs, named with `control`. */
+	controlOps: CollabControlOp["kind"][] | undefined;
 	/** Send one `control` request and resolve with its `control-reply`. */
 	control(op: CollabControlOp): Promise<CollabFrame | undefined>;
 }
@@ -54,6 +56,7 @@ export async function joinAsking(
 		socket,
 		frames,
 		capabilities: welcome?.t === "welcome" ? welcome.capabilities : undefined,
+		controlOps: welcome?.t === "welcome" ? welcome.controlOps : undefined,
 		async control(op) {
 			const id = ++reqId;
 			socket.send({ t: "control", reqId: id, op });
