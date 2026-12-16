@@ -3,7 +3,8 @@
  * them in `hello.capabilities`; the host grants what this guest may use and names the grant in
  * `welcome.capabilities`, so guests and hosts that predate a capability never see its frames.
  *
- * - `control`: read-only `control` requests list the models, thinking levels and commands, through the same
+ * - `control`: read-only `control` requests list the models, thinking levels and commands and ask for the text of a
+ *   read-only report command (`/changelog last 2`, `/session`; see {@link runReportCommand}), through the same
  *   session methods RPC mode's commands call. Needs the write token.
  */
 import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
@@ -17,6 +18,7 @@ import {
 	type CollabFrame,
 	type CollabModelInfo,
 } from "./protocol";
+import { runReportCommand } from "./report-commands";
 
 const CAPABILITIES: Record<CollabCapability, true> = {
 	control: true,
@@ -97,6 +99,10 @@ const CONTROL_OPS: { [K in CollabControlOp["kind"]]: ControlHandler<K> } = {
 		kind: "list-commands",
 		commands: await buildAvailableSlashCommands(session, { readOnly: true }),
 	}),
+	"command-text": async (op, session) => {
+		if (typeof op.text !== "string") throw new Error("text must be a string");
+		return { kind: op.kind, text: await runReportCommand(op.text, session) };
+	},
 };
 
 function isControlOpKind(kind: unknown): kind is CollabControlOp["kind"] {

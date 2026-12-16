@@ -403,13 +403,23 @@ export interface TranscriptFileIdentity {
  * `welcome.capabilities`, so guests and hosts that predate a capability never
  * need to know its frames.
  *
- * - `control`: `control` requests list the models, thinking levels and commands,
- *   through the same session methods RPC mode's commands call. Needs the write token.
+ * - `control`: `control` requests list the models, thinking levels and commands
+ *   and ask for the text of a read-only report command, through the same session
+ *   methods RPC mode's commands call. Needs the write token.
  */
 export type CollabCapability = "control";
 
 /** A `control` request; each kind calls the session method RPC mode's command of the same purpose calls. */
-export type CollabControlOp = { kind: "list-models" } | { kind: "list-thinking-levels" } | { kind: "list-commands" };
+export type CollabControlOp =
+	| { kind: "list-models" }
+	| { kind: "list-thinking-levels" }
+	| { kind: "list-commands" }
+	/**
+	 * `text`: a read-only builtin slash command as typed (`/changelog last 2`, `/session`, `/jobs full`, `/memory stats`,
+	 * `/advisor status`, ...). The host runs the command's text handler and answers what it printed; any other command,
+	 * or a form of one that changes something (`/memory clear`, `/jobs kill`), is refused.
+	 */
+	| { kind: "command-text"; text: string };
 
 export interface CollabModelInfo {
 	provider: string;
@@ -433,7 +443,9 @@ export interface CollabCommandInfo {
 export type CollabControlResult =
 	| { kind: "list-models"; models: CollabModelInfo[]; current?: { provider: string; id: string } }
 	| { kind: "list-thinking-levels"; levels: string[]; current?: string }
-	| { kind: "list-commands"; commands: CollabCommandInfo[] };
+	| { kind: "list-commands"; commands: CollabCommandInfo[] }
+	/** `text`: what the command printed, its lines joined by `\n` (markdown for the changelog). */
+	| { kind: "command-text"; text: string };
 
 export type GuestFrame =
 	| {

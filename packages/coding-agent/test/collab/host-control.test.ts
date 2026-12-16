@@ -1,7 +1,7 @@
 /**
- * Contract: a full-link guest that asks for `control` in `hello` gets it granted in `welcome` and can list
- * the models, thinking levels and commands through the session's own methods; a view-link guest is never
- * granted it and its requests are refused.
+ * Contract: a full-link guest that asks for `control` in `hello` gets it granted in `welcome`, can list the
+ * models, thinking levels and commands, and can ask for the text of a read-only report command through the
+ * session's own methods; a view-link guest is never granted it and its requests are refused.
  */
 import { afterEach, expect, it, spyOn, vi } from "bun:test";
 import type { MockResponse } from "@oh-my-pi/pi-ai/providers/mock";
@@ -39,6 +39,13 @@ function resultOf(reply: CollabFrame | undefined): CollabControlResult {
 	return reply.result;
 }
 
+/** The text of a successful `command-text` reply. */
+function textOf(reply: CollabFrame | undefined): string {
+	const result = resultOf(reply);
+	if (result.kind !== "command-text") throw new Error("wrong result kind");
+	return result.text;
+}
+
 it("grants control to a writer that asks, never to a view link, and refuses ungranted requests", async () => {
 	installInMemoryRelay();
 	const { ctx } = controlHost();
@@ -55,10 +62,23 @@ it("grants control to a writer that asks, never to a view link, and refuses ungr
 		ok: false,
 		error: "control is disabled on a read-only link",
 	});
+	expect(await viewer.control({ kind: "command-text", text: "/session" })).toEqual({
+		t: "control-reply",
+		reqId: 2,
+		ok: false,
+		error: "control is disabled on a read-only link",
+	});
 
-	expect(await (await joinAsking(host, true)).control({ kind: "list-models" })).toEqual({
+	const ungranted = await joinAsking(host, true);
+	expect(await ungranted.control({ kind: "list-models" })).toEqual({
 		t: "control-reply",
 		reqId: 1,
+		ok: false,
+		error: "control was not granted to this guest",
+	});
+	expect(await ungranted.control({ kind: "command-text", text: "/session" })).toEqual({
+		t: "control-reply",
+		reqId: 2,
 		ok: false,
 		error: "control was not granted to this guest",
 	});
@@ -212,4 +232,71 @@ it("answers read-only ops while the host is still starting up", async () => {
 		const result = resultOf(await guest.control(op));
 		expect(result.kind).toBe(op.kind);
 	}
+});
+
+it("answers the text of a read-only report command to a guest that holds control alone", async () => {
+	installInMemoryRelay();
+	const { ctx, session } = controlHost();
+	const guest = await joinAsking(await startHost(ctx), true, ["control"]);
+	expect(guest.capabilities).toEqual(["control"]);
+
+	const text = textOf(await guest.control({ kind: "command-text", text: "/session info" }));
+	expect(text).toContain(`Session: ${session.sessionId}`);
+	expect(text).toContain(`CWD: ${session.sessionManager.getCwd()}`);
+});
+
+it("refuses other commands, mutating forms and malformed text, running nothing", async () => {
+	installInMemoryRelay();
+	const { ctx, session } = controlHost();
+	const compact = vi.spyOn(session, "compact");
+	const guest = await joinAsking(await startHost(ctx), true, ["control"]);
+
+	for (const [text, refused] of [
+		["/compact", "/compact"],
+		["/memory clear", "/memory"],
+		["/advisor", "/advisor"],
+		["/jobs kill all", "/jobs"],
+		["/Hotkeys", "/Hotkeys"],
+		["changelog last 2", "changelog last 2"],
+	]) {
+		expect(await guest.control({ kind: "command-text", text })).toMatchObject({
+			ok: false,
+			error: `not a report command: ${refused}`,
+		});
+	}
+	expect(await guest.control({ kind: "command-text", text: 7 as unknown as string })).toMatchObject({
+		ok: false,
+		error: "text must be a string",
+	});
+	expect(compact).not.toHaveBeenCalled();
+});
+
+it("surfaces a report command's own rejection as an error carrying its usage text", async () => {
+	installInMemoryRelay();
+	const { ctx } = controlHost();
+	const guest = await joinAsking(await startHost(ctx), true, ["control"]);
+
+	expect(await guest.control({ kind: "command-text", text: "/changelog last 0" })).toMatchObject({
+		ok: false,
+		error: expect.stringContaining("N must be a positive integer"),
+	});
+});
+
+it("answers a report while a turn runs and the host is still starting up", async () => {
+	installInMemoryRelay();
+	const reached = Promise.withResolvers<void>();
+	const gate = Promise.withResolvers<void>();
+	const held = async (): Promise<MockResponse> => {
+		reached.resolve();
+		await gate.promise;
+		return { content: ["done"] };
+	};
+	const { ctx, session } = controlHost([held]);
+	const guest = await joinAsking(await startHost(ctx, { guestActionsReady: () => false }), true, ["control"]);
+	const running = session.prompt("start");
+	await reached.promise;
+	const text = textOf(await guest.control({ kind: "command-text", text: "/session" }));
+	expect(text).toContain(`Session: ${session.sessionId}`);
+	gate.resolve();
+	await running;
 });
