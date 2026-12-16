@@ -403,13 +403,19 @@ export interface TranscriptFileIdentity {
  * `welcome.capabilities`, so guests and hosts that predate a capability never
  * need to know its frames.
  *
- * - `control`: `control` requests list the models, thinking levels and commands,
- *   through the same session methods RPC mode's commands call. Needs the write token.
+ * - `control`: `control` requests list and switch the models and thinking levels
+ *   and list commands, through the same session methods RPC mode's commands call.
+ *   Needs the write token.
  */
 export type CollabCapability = "control";
 
 /** A `control` request; each kind calls the session method RPC mode's command of the same purpose calls. */
-export type CollabControlOp = { kind: "list-models" } | { kind: "list-thinking-levels" } | { kind: "list-commands" };
+export type CollabControlOp =
+	| { kind: "list-models" }
+	| { kind: "list-thinking-levels" }
+	| { kind: "set-model"; provider: string; modelId: string }
+	| { kind: "set-thinking-level"; level: string }
+	| { kind: "list-commands" };
 
 export interface CollabModelInfo {
 	provider: string;
@@ -433,6 +439,8 @@ export interface CollabCommandInfo {
 export type CollabControlResult =
 	| { kind: "list-models"; models: CollabModelInfo[]; current?: { provider: string; id: string } }
 	| { kind: "list-thinking-levels"; levels: string[]; current?: string }
+	| { kind: "set-model"; model: CollabModelInfo }
+	| { kind: "set-thinking-level"; level: string }
 	| { kind: "list-commands"; commands: CollabCommandInfo[] };
 
 export type GuestFrame =

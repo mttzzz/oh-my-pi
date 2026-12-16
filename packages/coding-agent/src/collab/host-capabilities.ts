@@ -3,8 +3,8 @@
  * them in `hello.capabilities`; the host grants what this guest may use and names the grant in
  * `welcome.capabilities`, so guests and hosts that predate a capability never see its frames.
  *
- * - `control`: read-only `control` requests list the models, thinking levels and commands, through the same
- *   session methods RPC mode's commands call. Needs the write token.
+ * - `control`: `control` requests list and switch the models and thinking levels and list commands, through
+ *   the same session methods RPC mode's commands call. Needs the write token.
  */
 import { ThinkingLevel } from "@oh-my-pi/pi-agent-core";
 import type { Model } from "@oh-my-pi/pi-ai";
@@ -36,6 +36,8 @@ export interface CapabilityPeer {
 export interface CapabilityHost {
 	/** Only the session is read, so a room hosted from any frontend can supply it. */
 	readonly ctx: { readonly session: AgentSession };
+	/** Whether guests may change the session yet; false while the host is still starting up. */
+	actionsReady(): boolean;
 	peer(peerId: number): CapabilityPeer | undefined;
 	send(frame: CollabFrame, toPeer: number): void;
 }
@@ -69,34 +71,74 @@ type ControlHandler<K extends CollabControlOp["kind"]> = (
 	session: AgentSession,
 ) => ControlResult<K> | Promise<ControlResult<K>>;
 
+interface ControlEntry<K extends CollabControlOp["kind"]> {
+	/** Mutating entries wait for the host to finish starting. */
+	mutates?: true;
+	run: ControlHandler<K>;
+}
+
 /**
- * Every read-only `control` op this host runs. Keyed by the op union, so an op added to the wire grammar does
- * not compile until it is listed here.
+ * Every `control` op this host runs. Keyed by the op union, so an op added to the wire grammar does not compile
+ * until it is listed here.
  */
-const CONTROL_OPS: { [K in CollabControlOp["kind"]]: ControlHandler<K> } = {
-	"list-models": async (_op, session) => {
-		await session.modelRegistry.awaitBackgroundRefresh();
-		const current = session.model;
-		return {
-			kind: "list-models",
-			models: session.getAvailableModels().map(modelInfo),
-			...(current ? { current: { provider: current.provider, id: current.id } } : {}),
-		};
+const CONTROL_OPS: { [K in CollabControlOp["kind"]]: ControlEntry<K> } = {
+	"list-models": {
+		run: async (_op, session) => {
+			await session.modelRegistry.awaitBackgroundRefresh();
+			const current = session.model;
+			return {
+				kind: "list-models",
+				models: session.getAvailableModels().map(modelInfo),
+				...(current ? { current: { provider: current.provider, id: current.id } } : {}),
+			};
+		},
 	},
-	"list-thinking-levels": (_op, session) => {
-		// The selectors omp's own `/effort` picker offers and marks (`showThinkingSelector`): `auto` among them,
-		// those above the session's effort ceiling left out, the configured one current (`auto` while it is on).
-		const configured = session.configuredThinkingLevel();
-		return {
-			kind: "list-thinking-levels",
-			levels: session.getAvailableEffortSelectors(),
-			...(configured ? { current: configured === ThinkingLevel.Inherit ? ThinkingLevel.Off : configured } : {}),
-		};
+	"list-thinking-levels": {
+		run: (_op, session) => {
+			// The selectors omp's own `/effort` picker offers and marks (`showThinkingSelector`): `auto` among them,
+			// those above the session's effort ceiling left out, the configured one current (`auto` while it is on).
+			const configured = session.configuredThinkingLevel();
+			return {
+				kind: "list-thinking-levels",
+				levels: session.getAvailableEffortSelectors(),
+				...(configured ? { current: configured === ThinkingLevel.Inherit ? ThinkingLevel.Off : configured } : {}),
+			};
+		},
 	},
-	"list-commands": async (_op, session) => ({
-		kind: "list-commands",
-		commands: await buildAvailableSlashCommands(session, { readOnly: true }),
-	}),
+	"set-model": {
+		mutates: true,
+		run: async (op, session) => {
+			// A model missing from the catalog may still arrive with background discovery, as RPC's set_model waits.
+			let model = session
+				.getAvailableModels()
+				.find(model => model.provider === op.provider && model.id === op.modelId);
+			if (!model) {
+				await session.modelRegistry.awaitBackgroundRefresh();
+				model = session
+					.getAvailableModels()
+					.find(model => model.provider === op.provider && model.id === op.modelId);
+			}
+			if (!model) throw new Error(`Model not found: ${op.provider}/${op.modelId}`);
+			await session.setModel(model);
+			return { kind: "set-model", model: modelInfo(model) };
+		},
+	},
+	"set-thinking-level": {
+		mutates: true,
+		run: (op, session) => {
+			// Only the selectors `/effort` offers: under the session's effort ceiling, `auto` included.
+			const level = session.getAvailableEffortSelectors().find(available => available === op.level);
+			if (!level) throw new Error(`Thinking level not available for the current model: ${op.level}`);
+			session.setThinkingLevel(level);
+			return { kind: "set-thinking-level", level };
+		},
+	},
+	"list-commands": {
+		run: async (_op, session) => ({
+			kind: "list-commands",
+			commands: await buildAvailableSlashCommands(session, { readOnly: true }),
+		}),
+	},
 };
 
 function isControlOpKind(kind: unknown): kind is CollabControlOp["kind"] {
@@ -127,11 +169,16 @@ export class CollabHostCapabilities {
 		if (!isControlOpKind(op.kind)) {
 			return reply({ ok: false, error: `unknown control op: ${JSON.stringify(op.kind)}` });
 		}
-		// The table is keyed by kind, so the handler at `op.kind` accepts this op and names its result kind.
-		const run = CONTROL_OPS[op.kind] as ControlHandler<CollabControlOp["kind"]>;
-		Promise.resolve(run(op, this.#host.ctx.session)).then(
-			result => reply({ ok: true, result }),
-			(error: unknown) => reply({ ok: false, error: error instanceof Error ? error.message : String(error) }),
-		);
+		// The table is keyed by kind, so the entry at `op.kind` accepts this op and names its result kind.
+		const entry = CONTROL_OPS[op.kind] as ControlEntry<CollabControlOp["kind"]>;
+		if (entry.mutates && !this.#host.actionsReady()) {
+			return reply({ ok: false, error: `${op.kind} is unavailable until the host finishes starting up` });
+		}
+		Promise.resolve()
+			.then(() => entry.run(op, this.#host.ctx.session))
+			.then(
+				result => reply({ ok: true, result }),
+				(error: unknown) => reply({ ok: false, error: error instanceof Error ? error.message : String(error) }),
+			);
 	}
 }

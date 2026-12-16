@@ -6,6 +6,7 @@
 
 - Share your favourite omp Wrapped cards as an animated GIF: press `s` to star a card, then `g` to save the starred cards (or the card shown) to `omp-wrapped-<year>.gif` in your Downloads folder. The GIF leaves out your prompts, session titles, project names and the names of MCP and other non-omp tools; projects appear as Project A, Project B and so on ([#23257](https://github.com/can1357/oh-my-pi/pull/23257) by [@wolfiesch](https://github.com/wolfiesch))
 - Added the collab `control` guest capability: a full-link guest that asks for it in `hello.capabilities` and is granted it in `welcome.capabilities` sends `control` requests answered by a targeted `control-reply`, to list the models, thinking levels and commands through the same session methods RPC mode's commands call ([#23178](https://github.com/can1357/oh-my-pi/pull/23178) by [@mttzzz](https://github.com/mttzzz))
+- A collab guest granted `control` can switch the session's model and thinking level with the `set-model` and `set-thinking-level` ops; both are refused until the host finishes starting up
 
 ## [19.7.1] - 2026-12-17
 
