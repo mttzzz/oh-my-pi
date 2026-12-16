@@ -2,6 +2,10 @@
 
 ## [Unreleased]
 
+### Added
+
+- Web guests now see the host's queued steering and follow-up messages above the composer, with each message's text and a steered marker on the steering input the agent already took, instead of only a queued count
+
 ## [19.5.1] - 2026-12-11
 
 ### Fixed

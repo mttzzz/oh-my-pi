@@ -1,20 +1,33 @@
 import { expect, it } from "bun:test";
+import type { HostFrame, SessionState } from "@oh-my-pi/pi-wire";
 import type { KeyboardEvent } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
 import { Composer, type ComposerProps, shouldSubmitOnEnter } from "../src/components/shell/Composer";
-import { guestClient } from "./helpers/Ucollabweb1";
+import { COLLAB_PROTO } from "../src/lib/link";
+import { guestClient, TIMESTAMP } from "./helpers/Ucollabweb1";
 
-function render(uiRequest: ComposerProps["uiRequest"]): string {
+type ComposerOverrides = Partial<Pick<ComposerProps, "working" | "queuedMessageCount" | "queuedMessages">>;
+
+function renderMarkup(
+	client: ComposerProps["client"],
+	uiRequest: ComposerProps["uiRequest"],
+	overrides: ComposerOverrides = {},
+): string {
 	return renderToStaticMarkup(
 		<Composer
-			client={guestClient()}
+			client={client}
 			phase="live"
 			readOnly={false}
 			uiRequest={uiRequest}
 			working
 			queuedMessageCount={0}
+			{...overrides}
 		/>,
 	);
+}
+
+function render(uiRequest: ComposerProps["uiRequest"], overrides: ComposerOverrides = {}): string {
+	return renderMarkup(guestClient(), uiRequest, overrides);
 }
 
 it("offers host choices and their descriptions to mobile guests", () => {
@@ -93,4 +106,88 @@ it.each([
 ])("submits %s with Shift=%s, native IME=%s, WebKit IME=%s: %s", (key, shiftKey, isComposing, webkit, submit) => {
 	const event = { key, shiftKey, nativeEvent: { isComposing } } as KeyboardEvent<HTMLTextAreaElement>;
 	expect(shouldSubmitOnEnter(event, webkit)).toBe(submit);
+});
+
+it("lists queued steering and follow-up messages and marks the steering input the agent took", () => {
+	const html = render(null, {
+		working: false,
+		queuedMessageCount: 3,
+		queuedMessages: {
+			steering: ["use bun, not npm", "also check the lint"],
+			followUp: ["then run the tests"],
+			liveSteered: 1,
+		},
+	});
+	for (const text of [
+		"Steering · 2",
+		"Follow-up · 1",
+		"use bun, not npm",
+		"also check the lint",
+		"then run the tests",
+	]) {
+		expect(html).toContain(text);
+	}
+	const items = [...html.matchAll(/<li class="([^"]*)"><span class="sh-queue-text"[^>]*>([^<]*)<\/span>/g)].map(
+		([, className, text]) => ({ text, steered: className!.includes("sh-queue-item-steered") }),
+	);
+	expect(items).toEqual([
+		{ text: "use bun, not npm", steered: true },
+		{ text: "also check the lint", steered: false },
+		{ text: "then run the tests", steered: false },
+	]);
+	expect(html.match(/class="sh-queue-tag"/g)?.length).toBe(1);
+	expect(html).not.toContain('class="sh-queued"');
+});
+
+it("shows, updates, and clears the queue as state frames arrive", () => {
+	const host = guestClient();
+	const fromHost = (): string => {
+		const state = host.getSnapshot().state;
+		return renderMarkup(host, null, {
+			working: state?.isStreaming ?? false,
+			queuedMessageCount: state?.queuedMessageCount ?? 0,
+			queuedMessages: state?.queuedMessages,
+		});
+	};
+	const stateFrame = (queuedMessageCount: number, queuedMessages?: SessionState["queuedMessages"]): HostFrame => ({
+		t: "state",
+		state: {
+			isStreaming: true,
+			queuedMessageCount,
+			...(queuedMessages ? { queuedMessages } : {}),
+			cwd: "/work",
+			participants: [],
+		},
+	});
+	host.applyFrameForTest({
+		t: "welcome",
+		proto: COLLAB_PROTO,
+		agents: [],
+		entryCount: 0,
+		header: { type: "session", id: "s1", timestamp: TIMESTAMP, cwd: "/work" },
+		state: {
+			isStreaming: true,
+			queuedMessageCount: 1,
+			queuedMessages: { steering: ["first"], followUp: [], liveSteered: 0 },
+			cwd: "/work",
+			participants: [],
+		},
+	});
+	expect(fromHost()).toContain("first");
+	host.applyFrameForTest(stateFrame(2, { steering: [], followUp: ["later"], liveSteered: 0 }));
+	let html = fromHost();
+	expect(html).not.toContain("first");
+	expect(html).toContain("Follow-up · 1");
+	expect(html).toContain("later");
+	host.applyFrameForTest(stateFrame(0, { steering: [], followUp: [], liveSteered: 0 }));
+	html = fromHost();
+	expect(html).not.toContain("later");
+	expect(html).not.toContain("sh-queue");
+});
+
+it("keeps the count pill for hosts that do not send queued texts", () => {
+	const html = render(null, { working: true, queuedMessageCount: 2 });
+	expect(html).toContain('class="sh-queued"');
+	expect(html).toContain("×2");
+	expect(html).not.toContain('class="sh-queue"');
 });

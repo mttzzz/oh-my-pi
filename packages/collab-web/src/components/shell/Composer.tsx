@@ -1,4 +1,4 @@
-import type { CollabUiRequest } from "@oh-my-pi/pi-wire";
+import type { CollabUiRequest, SessionState } from "@oh-my-pi/pi-wire";
 import { SendHorizontal, Square } from "lucide-react";
 import type { KeyboardEvent, ReactNode, RefObject } from "react";
 import { memo, useCallback, useLayoutEffect, useRef, useState } from "react";
@@ -15,6 +15,8 @@ export interface ComposerProps {
 	working: boolean;
 	/** Prompts queued behind the running turn. */
 	queuedMessageCount: number;
+	/** The host's queued steering and follow-up texts; absent from hosts that predate the field. */
+	queuedMessages?: SessionState["queuedMessages"];
 }
 
 /** Textarea metrics: line-height 20px + 8px vertical padding × 2 (kept in sync with shell.css). */
@@ -117,6 +119,44 @@ function AskEditor({ prefill, onSubmit }: AskEditorProps): ReactNode {
 	);
 }
 
+/** Lists the host's queued messages above the composer, marking steering input the agent already took. */
+function QueueStrip({ queue }: { queue: NonNullable<SessionState["queuedMessages"]> }): ReactNode {
+	const groups = [
+		{ key: "steering", label: "Steering", items: queue.steering },
+		{ key: "follow-up", label: "Follow-up", items: queue.followUp },
+	].filter(group => group.items.length > 0);
+	if (groups.length === 0) return null;
+	return (
+		<div className="sh-queue" aria-label="Queued messages">
+			{groups.map(group => (
+				<div key={group.key} className="sh-queue-group">
+					<span className="sh-queue-heading">{`${group.label} · ${group.items.length}`}</span>
+					<ol className="sh-queue-list">
+						{group.items.map((text, index) => {
+							const steered = group.key === "steering" && index < queue.liveSteered;
+							return (
+								<li
+									key={`${group.key}:${index}`}
+									className={steered ? "sh-queue-item sh-queue-item-steered" : "sh-queue-item"}
+								>
+									<span className="sh-queue-text" title={text}>
+										{text}
+									</span>
+									{steered && (
+										<span className="sh-queue-tag" title="Delivered into the response that was streaming">
+											steered
+										</span>
+									)}
+								</li>
+							);
+						})}
+					</ol>
+				</div>
+			))}
+		</div>
+	);
+}
+
 /** Memoized on its snapshot fields, so streaming frames that leave them untouched skip it. */
 export const Composer = memo(function Composer({
 	client,
@@ -125,6 +165,7 @@ export const Composer = memo(function Composer({
 	uiRequest,
 	working,
 	queuedMessageCount,
+	queuedMessages,
 }: ComposerProps): ReactNode {
 	const [text, setText] = useState("");
 	const taRef = useRef<HTMLTextAreaElement | null>(null);
@@ -134,6 +175,10 @@ export const Composer = memo(function Composer({
 	const canPrompt = live && !readOnly;
 	const busy = working;
 	const queued = queuedMessageCount;
+	const queue =
+		queuedMessages && (queuedMessages.steering.length > 0 || queuedMessages.followUp.length > 0) ? (
+			<QueueStrip queue={queuedMessages} />
+		) : null;
 	const canSend = canPrompt && text.trim().length > 0;
 
 	useLayoutEffect(() => {
@@ -189,6 +234,7 @@ export const Composer = memo(function Composer({
 
 	return (
 		<div className="sh-composer">
+			{queue}
 			<div className="sh-composer-inner">
 				<textarea
 					ref={taRef}
@@ -210,7 +256,7 @@ export const Composer = memo(function Composer({
 					spellCheck={false}
 				/>
 				<div className="sh-composer-actions">
-					{busy && queued > 0 && (
+					{busy && queued > 0 && !queue && (
 						<span className="sh-queued">
 							<span className="sh-queued-label">queued </span>×{queued}
 						</span>

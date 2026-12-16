@@ -343,6 +343,15 @@ it("reuses published entries on non-entry frames but not when a new entry lands"
 	expect(snap().entries).toEqual([FIRST]);
 });
 
+it("keeps the host's queued messages from state frames and clears them when a host omits them", () => {
+	const { apply, snap } = guest();
+	const queue = { steering: ["now"], followUp: ["later"], liveSteered: 1 };
+	apply({ t: "state", state: { ...STATE, queuedMessageCount: 2, queuedMessages: queue } });
+	expect(snap().state?.queuedMessages).toEqual(queue);
+	apply({ t: "state", state: { ...STATE } });
+	expect(snap().state?.queuedMessages).toBeUndefined();
+});
+
 it("includes prompt images in the wire frame and omits an empty list", () => {
 	const { sent } = captureSent();
 	const { client } = guest();
