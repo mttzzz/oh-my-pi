@@ -727,6 +727,7 @@ export class ExtensionRunner {
 	#restartHandler?: () => Promise<void>;
 	/** Active tool, managed-job, or agent-loop execution whose teardown would wait on its own restart. */
 	#restartExecutionScope = new AsyncLocalStorage<{ active: boolean }>();
+	#restartBlockerHandler?: () => string | undefined;
 	#resolvePlanReviewFn: NonNullable<ExtensionContextActions["resolvePlanReview"]> = () => false;
 	#getPendingPlanReviewFn: NonNullable<ExtensionContextActions["getPendingPlanReview"]> = () => undefined;
 	#openPlanReviewFn: NonNullable<ExtensionContextActions["openPlanReview"]> = async () => false;
@@ -1114,6 +1115,7 @@ export class ExtensionRunner {
 		this.#hasPendingMessagesFn = contextActions.hasPendingMessages;
 		this.#shutdownHandler = contextActions.shutdown;
 		this.#restartHandler = contextActions.restart;
+		this.#restartBlockerHandler = contextActions.restartBlocker;
 		if (contextActions.resolvePlanReview) this.#resolvePlanReviewFn = contextActions.resolvePlanReview;
 		if (contextActions.getPendingPlanReview) this.#getPendingPlanReviewFn = contextActions.getPendingPlanReview;
 		if (contextActions.openPlanReview) this.#openPlanReviewFn = contextActions.openPlanReview;
@@ -2259,6 +2261,7 @@ export class ExtensionRunner {
 			hasPendingMessages: () => this.#hasPendingMessagesFn(),
 			shutdown: () => this.#shutdownHandler(),
 			restart: () => this.restart(),
+			restartBlocker: () => this.restartBlocker(),
 			resolvePlanReview: (reviewId, choice, input) => this.#resolvePlanReviewFn(reviewId, choice, input),
 			getPendingPlanReview: () => this.#getPendingPlanReviewFn(),
 			openPlanReview: () => this.#openPlanReviewFn(),
@@ -2373,6 +2376,14 @@ export class ExtensionRunner {
 		if (this.#restartExecutionScope.getStore()?.active) return restartFromAgentLoop();
 		if (!this.#restartHandler) return unavailableRestart();
 		return this.#restartHandler();
+	}
+
+	/**
+	 * Why a restart would cut something off right now, as the host reports it, or undefined when a
+	 * restart costs nothing or the host has no interactive blocker (non-interactive modes).
+	 */
+	restartBlocker(): string | undefined {
+		return this.#restartBlockerHandler?.();
 	}
 
 	/**

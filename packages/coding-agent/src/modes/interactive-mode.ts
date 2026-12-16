@@ -134,6 +134,7 @@ import {
 	type AgentSession,
 	type AgentSessionEvent,
 	type DroppedPrompt,
+	type LiveOwnedRuntime,
 	type PromptFollowUp,
 	type ResolvedRoleModel,
 	SHUTDOWN_CONSOLIDATE_BUDGET_MS,
@@ -155,6 +156,7 @@ import {
 import type { CompactMode, ShakeMode } from "../session/compaction";
 import type { ForeignSessionSource } from "../session/foreign-session-store";
 import { HistoryStorage } from "../session/history-storage";
+import { isSessionSettled } from "../session/session-settle";
 import { syncTextPrediction, textPredictionBackend } from "../predict/client";
 import { USER_INTERRUPT_LABEL } from "../session/messages";
 import { resolveMarkdownLinkHrefs } from "../internal-urls/hyperlink-targets";
@@ -409,6 +411,7 @@ import {
 	cfgTuiVimStartMode,
 	cfgTuiVimYankToClipboard,
 	cfgCompletionNotify,
+	cfgUpdateRestartEvalIdleSeconds,
 	type ToolActivityMode,
 	usageItems,
 } from "./settings";
@@ -777,6 +780,12 @@ const CTRL_L_APPEARANCE_RESPONSE_DEADLINE_MS = 2000;
 
 /** Repaint cadence of the open jobs sheet: output tails, pids and list ages are polled, not pushed. */
 const JOBS_SHEET_REFRESH_MS = 250;
+/** What a restart says of each thing the session's tools left alive, which the teardown of a restart ends. */
+const LIVE_RUNTIME_BLOCKERS: Record<LiveOwnedRuntime, string> = {
+	"python-kernel": "a Python kernel is alive",
+	"js-context": "a JS context is alive",
+	"leftover-process": "a command left a process running",
+};
 interface IdleMaintenanceActivity {
 	target: AgentViewSession | undefined;
 	ready: boolean;
@@ -1408,6 +1417,8 @@ export class InteractiveMode implements InteractiveModeContext {
 	lastLeftTapTime = 0;
 	shutdownRequested = false;
 	#isShuttingDown = false;
+	/** Open {@link suspend} calls: the terminal belongs to another program while any is. */
+	#terminalHandoffs = 0;
 	/** Cancellation scope of the current close attempt's pre-teardown prompts. */
 	#closeAttempt: AbortController | undefined;
 	/** A graceful teardown threw; the memoized teardown would repeat it, so the next shutdown exits without writing (#12238). */
@@ -2506,12 +2517,7 @@ export class InteractiveMode implements InteractiveModeContext {
 		// Picker and composer marks show this session's models.yml icons, not another registry's.
 		showProviderIconsFrom(this.session.modelRegistry.modelsConfigPath());
 		if (options.suppressWelcomeIntro) this.#frame.welcome.skipIntro();
-		this.#idleMaintenanceActivity.scheduledTurn = target =>
-			target === this.session &&
-			(this.#goalContinuationTimer !== undefined ||
-				this.#pendingGoalContinuationTurns > 0 ||
-				this.#loopAutoSubmitTimer !== undefined ||
-				this.#pendingLoopIterations > 0);
+		this.#idleMaintenanceActivity.scheduledTurn = target => target === this.session && this.#hasScheduledTurn();
 		this.#idleMaintenanceActivity.presentRecap = recap => this.#eventController.presentIdleRecap(recap);
 		this.syncIdleMaintenanceView();
 
@@ -2810,6 +2816,70 @@ export class InteractiveMode implements InteractiveModeContext {
 		this.syncIdleMaintenanceView();
 		this.syncComposerState();
 		this.#scheduleStartupBackground(options.startupBackgroundWork);
+	}
+
+	/** A goal continuation or a loop iteration is waiting to submit a turn nobody typed. */
+	#hasScheduledTurn(): boolean {
+		return (
+			this.#goalContinuationTimer !== undefined ||
+			this.#pendingGoalContinuationTurns > 0 ||
+			this.#loopAutoSubmitTimer !== undefined ||
+			this.#pendingLoopIterations > 0
+		);
+	}
+
+	/**
+	 * Why a restart must wait, said in a few words: the first thing found that it would cut off or lose, so that the
+	 * session is never surprised by one. Undefined when nothing: the session is settled, has no background work and no
+	 * open question, its prompt is empty, and nothing its tools left alive (a process, a browser tab; a kernel it ran a
+	 * cell in lately, only when `update.restartEvalIdleSeconds` opts in) would be ended by the teardown.
+	 */
+	restartBlocker(): string | undefined {
+		const session = this.session;
+		if (this.#isShuttingDown || this.shutdownRequested || session.isDisposed) return "the session is closing";
+		if (this.collabGuest) return "the session belongs to another host";
+		if (this.#terminalHandoffs > 0) return "the terminal belongs to another program";
+		// What the session is doing.
+		if (!isSessionSettled(session, () => this.#hasScheduledTurn()) || this.hasPendingSubmission()) {
+			return "a turn is running or queued";
+		}
+		if (session.hasPostPromptWork) return "a turn is still wrapping up";
+		if (session.isCompacting || session.isBackgroundCompacting) return "the context is being compacted";
+		if (session.isRetrying) return "a request is being retried";
+		if (session.isBashRunning || session.isEvalRunning || session.isSessionTransitioning) {
+			return "a command is running";
+		}
+		// What it started: results still to arrive, services, jobs, subagents.
+		const service = session.restartHoldingService();
+		if (service !== undefined) return service;
+		if (session.hasWakeAfterTurn()) return "background work will start the next turn";
+		if ((session.getAsyncJobTree({ recentLimit: 0 })?.running.length ?? 0) > 0) return "background jobs are running";
+		const registry = AgentRegistry.global();
+		if (registry.list().some(ref => ref.kind !== "main" && registry.isRunning(ref))) return "subagents are running";
+		// What the user has open.
+		if (this.#pendingPlanReview !== undefined || this.#planReviewPick !== undefined) return "a plan awaits review";
+		if (this.#extensionUiController.hasPendingDialog() || this.editorAreaDialogOpen() || this.shell.overlays.open()) {
+			return "a dialog is open";
+		}
+		// Text, and the attachments, which sit in the draft as chips.
+		if (this.composer.text().trim() !== "") return "the prompt is not empty";
+		if (this.#dictationStarting || (this.#sttController && this.#sttController.state !== "idle")) {
+			return "dictation is running";
+		}
+		if (this.#recorder || this.#recorderStarting || this.#liveCommandController.active) {
+			return "a recording or a live session is running";
+		}
+		// A restart resumes the session from its file.
+		if (!this.sessionManager.isSessionOnDisk() && session.messages.length > 0) return "the session is not saved";
+		// What the teardown ends and nothing above accounts for: a page, an interpreter's state, a process a command
+		// left behind. An interpreter's state is given up (the restarted session tells the agent it was not restored)
+		// unless `update.restartEvalIdleSeconds` opts in to holding the restart for that long after the session's last
+		// eval cell. The scan for processes is the costly one, so it comes last.
+		if (session.hasOwnedBrowserTab()) return "a browser tab is open";
+		const evalGraceMs = Math.max(0, cfgUpdateRestartEvalIdleSeconds.get(this.settings)) * 1000;
+		const runtime = session.liveOwnedRuntime({ evalGraceMs });
+		if (runtime !== undefined) return LIVE_RUNTIME_BLOCKERS[runtime];
+		return undefined;
 	}
 
 	#scheduleStartupBackground(work: (() => void) | undefined): void {
@@ -7174,12 +7244,14 @@ export class InteractiveMode implements InteractiveModeContext {
 	async suspend<R>(run: () => Promise<R>): Promise<R> {
 		const host = this.shell.host;
 		if (!host) return await run();
+		this.#terminalHandoffs++;
 		try {
 			return await host.suspend(async () => {
 				setTerminalTitleHandoff(true);
 				return await run();
 			});
 		} finally {
+			this.#terminalHandoffs--;
 			// The handoff left enhanced paste off with the other input modes.
 			setTerminalTitleHandoff(false);
 			this.#inputController.enableEnhancedPaste();

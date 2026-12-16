@@ -88,6 +88,13 @@ export interface AgentSessionDisposeOptions {
 	reason?: postmortem.Reason;
 }
 
+/**
+ * What a session's tools leave alive in this process after the call that started it, as
+ * `AgentSession.liveOwnedRuntime` names it: a retained Python kernel, a retained JS VM context, a process one of its
+ * bash calls left running.
+ */
+export type LiveOwnedRuntime = "python-kernel" | "js-context" | "leftover-process";
+
 /** Listener notified when command metadata changes. */
 export type CommandMetadataChangedListener = () => void | Promise<void>;
 /** Public summary of an asynchronous job. */

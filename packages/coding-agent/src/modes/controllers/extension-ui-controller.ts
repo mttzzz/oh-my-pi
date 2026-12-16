@@ -421,6 +421,7 @@ export class ExtensionUiController {
 			hasPendingMessages: () => session.queuedMessageCount > 0,
 			shutdown: () => this.ctx.requestShutdown(),
 			restart: () => this.ctx.restart(),
+			restartBlocker: () => this.ctx.restartBlocker(),
 			resolvePlanReview: (reviewId, choice, input) => this.ctx.resolvePlanReview(reviewId, choice, input),
 			getPendingPlanReview: () => this.ctx.getPendingPlanReview(),
 			openPlanReview: () => this.ctx.openPlanReview({ fromExtension: true }),
@@ -831,6 +832,11 @@ export class ExtensionUiController {
 	composerAsk(): "pending" | "skip" | undefined {
 		if (!this.#ask() || this.ctx.isBtwFocused) return undefined;
 		return this.#draftSkipsAsk() ? "skip" : "pending";
+	}
+
+	/** Whether a dialog or an ask is up or queued: something was asked of the user and is not answered yet. */
+	hasPendingDialog(): boolean {
+		return this.#dialogActive || this.#dialogQueue.length > 0 || this.#ask.peek() !== undefined;
 	}
 
 	/** Whether an ask waits above the composer while the keys are away from the composer (it draws faint). */

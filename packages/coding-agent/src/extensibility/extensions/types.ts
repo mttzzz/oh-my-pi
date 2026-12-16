@@ -1064,6 +1064,20 @@ export interface ExtensionContext {
 	 */
 	restart(): Promise<void>;
 	/**
+	 * Why restarting the interactive session right now would cut something off or lose it, in a few
+	 * words (the first blocker found), or undefined when a restart costs nothing. Covers a closing
+	 * session, a collab guest session, the terminal handed to another program, a running, queued or
+	 * wrapping-up turn (or a scheduled goal/loop turn), compaction, a retry, a running command or
+	 * session transition, a live service, pending background work, running background jobs or
+	 * subagents, an open plan review, dialog or overlay, a non-empty prompt (draft or attachment),
+	 * dictation, a recording or live session, unsaved history, a browser tab the session opened, and
+	 * a live eval kernel within `update.restartEvalIdleSeconds` (0 by default: kernels do not hold
+	 * it). Waiting for this to return undefined before calling {@link restart} avoids cutting off
+	 * user work. Returns undefined as well on hosts without an interactive restart, where
+	 * {@link restart} rejects.
+	 */
+	restartBlocker(): string | undefined;
+	/**
 	 * Answer the open interactive plan review as if the operator picked `choice` in it.
 	 * `refine` needs non-empty `input.feedback`, which is sent as the next planning prompt.
 	 * `save` writes the plan under its default file name without the path prompt; the review
@@ -2871,6 +2885,8 @@ export interface ExtensionContextActions {
 	shutdown: () => void;
 	/** Restart the interactive session as `/restart` does; omitted outside the TUI. */
 	restart?: () => Promise<void>;
+	/** Why a restart would cut something off right now; omitted outside the TUI. */
+	restartBlocker?: () => string | undefined;
 	resolvePlanReview?: (
 		reviewId: string,
 		choice: PlanReviewChoice,

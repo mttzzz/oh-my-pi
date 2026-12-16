@@ -1795,6 +1795,32 @@ export const cfgUpdateAuto = register({
 	},
 });
 
+/**
+ * Opt-in grace for the eval kernels: how long after the session's last eval cell its live Python and JS kernels still
+ * hold a restart in `ctx.restartBlocker()`. By default (`0`) they never do: a restart ends them, and their variables
+ * and loaded data with them, and the restarted session tells the agent its eval state was not restored, so it rebuilds
+ * what it needs.
+ */
+export const cfgUpdateRestartEvalIdleSeconds = register({
+	id: "update.restartEvalIdleSeconds",
+	type: "number",
+	default: 0,
+	ui: {
+		tab: "interaction",
+		group: "Startup & Updates",
+		label: "Restart Eval Idle Delay",
+		description:
+			"Seconds after the last eval cell that live Python and JS kernels hold the restart blocker; 0 (default) = they never do, and the agent is told its eval state was not restored",
+		options: [
+			{ value: "0", label: "Never hold" },
+			{ value: "1800", label: "30 minutes" },
+			{ value: "3600", label: "1 hour" },
+			{ value: "7200", label: "2 hours" },
+			{ value: "21600", label: "6 hours" },
+		],
+	},
+});
+
 export const cfgMarketplaceAutoUpdate = register({
 	id: "marketplace.autoUpdate",
 	type: "enum",

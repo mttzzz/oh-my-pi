@@ -2228,6 +2228,17 @@ export async function releaseTabsForOwner(ownerId: string, opts: ReleaseTabOptio
 }
 
 /**
+ * Whether `ownerId` has a tab open: exactly the tabs {@link releaseTabsForOwner} would release. The end of a session
+ * closes them (a `persist` page in the user's own Chrome is let go: it stays open, but the session's hold on it does
+ * not outlive the process).
+ */
+export function hasTabsForOwner(ownerId: string): boolean {
+	if (!ownerId) return false;
+	for (const tab of tabs.values()) if (tab.ownerSessionId === ownerId) return true;
+	return false;
+}
+
+/**
  * Conversation end for `persist` tabs (issue #21359). `/new`, `/delete`, `/resume` of
  * another session and `/clear` leave the conversation that opted a tab out of turn settle
  * and idle close; an omp-launched tab must not then pin its host — and WebKit's renderer

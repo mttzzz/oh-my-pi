@@ -273,6 +273,7 @@ async function createShutdownHost() {
 		runActive: false,
 		closed: false,
 		restarts: 0,
+		blocker: undefined as string | undefined,
 		admitted: 0,
 		pendingSubmission: false,
 		settleAdmitted: undefined as (() => void) | undefined,
@@ -323,6 +324,9 @@ async function createShutdownHost() {
 			async restart() {
 				state.restarts++;
 			},
+			restartBlocker() {
+				return state.blocker;
+			},
 			showError(message: string) {
 				errors.push(message);
 			},
@@ -355,6 +359,17 @@ describe("InteractiveMode extension-requested restart", () => {
 		await actions.restart();
 		expect(state.restarts).toBe(1);
 		expect(state.closed).toBe(false);
+		expect(errors).toEqual([]);
+	});
+
+	it("forwards ctx.restartBlocker() to the host blocker", async () => {
+		const { actions, state, errors } = await createShutdownHost();
+		if (!actions.restartBlocker) throw new Error("expected restartBlocker action");
+		expect(actions.restartBlocker()).toBeUndefined();
+		state.blocker = "a dialog is open";
+		expect(actions.restartBlocker()).toBe("a dialog is open");
+		state.blocker = undefined;
+		expect(actions.restartBlocker()).toBeUndefined();
 		expect(errors).toEqual([]);
 	});
 });

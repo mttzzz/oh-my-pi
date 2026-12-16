@@ -42,6 +42,8 @@ export class EvalRunner {
 	#abortControllers = new Set<AbortController>();
 	#pendingMessages: PythonExecutionMessage[] = [];
 	#activeExecutions = new Set<Promise<unknown>>();
+	/** When the last eval cell of this session (the tool's or the user's, Python or JS) ended; undefined before any. */
+	#lastCellAt: number | undefined;
 	#disposing = false;
 	readonly #disposeStarted = Promise.withResolvers<void>();
 	#staleKernelReleaseQueued = false;
@@ -99,21 +101,30 @@ export class EvalRunner {
 		if (this.#disposing) throw new Error("Python execution is unavailable while session disposal is in progress");
 	}
 
-	/** Tracks externally started Python work so disposal can await and abort it. */
+	/**
+	 * Tracks eval work (Python or JS, the user's or a tool call's) so disposal can await and abort it, and notes when
+	 * each cell ends: the last moment the kernel it ran in was in use.
+	 */
 	trackExecution<T>(execution: Promise<T>, abortController: AbortController): Promise<T> {
 		this.#abortControllers.add(abortController);
 		this.#activeExecutions.add(execution);
-		void execution.then(
-			() => {
-				this.#abortControllers.delete(abortController);
-				this.#activeExecutions.delete(execution);
-			},
-			() => {
-				this.#abortControllers.delete(abortController);
-				this.#activeExecutions.delete(execution);
-			},
-		);
+		const ended = (): void => {
+			this.#abortControllers.delete(abortController);
+			this.#activeExecutions.delete(execution);
+			this.#lastCellAt = Date.now();
+		};
+		void execution.then(ended, ended);
 		return execution;
+	}
+
+	/**
+	 * Whether a cell ended less than `ms` ago. False before any cell, and for `0`. A cell still running is
+	 * {@link isRunning}'s business, not this.
+	 */
+	ranCellWithin(ms: number): boolean {
+		// `ms > 0` first: a clock that reads before the last cell's end (set back, or a cell stamped after the reading)
+		// makes the elapsed time negative, which is less than a zero grace too.
+		return ms > 0 && this.#lastCellAt !== undefined && Date.now() - this.#lastCellAt < ms;
 	}
 
 	/** Records a Python execution result in session history. */

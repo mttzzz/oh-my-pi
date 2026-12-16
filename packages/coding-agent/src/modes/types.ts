@@ -784,6 +784,11 @@ export interface InteractiveModeContext {
 	 * The close is claimed before the first await, in the turn of the call.
 	 */
 	restart(): Promise<void>;
+	/**
+	 * Why a restart would cut something off or lose it right now, in a few words, or undefined when a
+	 * restart costs nothing.
+	 */
+	restartBlocker(): string | undefined;
 	/** Request graceful shutdown at the next fully settled boundary, including background turns. */
 	requestShutdown(): void;
 	checkShutdownRequested(): Promise<void>;

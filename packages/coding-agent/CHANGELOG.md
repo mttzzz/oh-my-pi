@@ -9,6 +9,7 @@
 ### Changed
 
 - Extensions can restart the interactive session with `ctx.restart()`, relaunching omp through the launcher with the original flags and resuming the session as `/restart` does ([#23173](https://github.com/can1357/oh-my-pi/pull/23173) by [@mttzzz](https://github.com/mttzzz))
+- Extensions can query why a restart would cut something off with `ctx.restartBlocker()`, which names the first hold in the interactive session (a running or queued turn, compaction, retry, command, live service, background job or subagent, open dialog, overlay, plan review or browser tab, non-empty prompt, dictation, recording or live session, unsaved history, or a live eval kernel within `update.restartEvalIdleSeconds`) or returns `undefined` when a restart costs nothing
 
 ## [19.7.1] - 2026-12-17
 

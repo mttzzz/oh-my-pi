@@ -386,6 +386,27 @@ describe("ExtensionRunner", () => {
 		expect(errors).toEqual([]);
 	});
 
+	it("reports the host restart blocker and treats a host without one as unblocked", async () => {
+		const { runner, errors } = await setup({
+			"restart-blocker.ts": ext(`pi.on("session_start", async (_event, ctx) => {
+				globalThis.__rec.push(ctx.restartBlocker() ?? "idle");
+			});`),
+		});
+		const restartBlocker = vi.fn(() => "the prompt is not empty" as string | undefined);
+		init(runner, { context: { restartBlocker }, mode: "tui" });
+		await runner.emit({ type: "session_start" });
+		expect(restartBlocker).toHaveBeenCalledTimes(1);
+		restartBlocker.mockReturnValueOnce(undefined);
+		await runner.emit({ type: "session_start" });
+		// Rebinding to a host without a blocker forgets the previous host's callback.
+		init(runner, { mode: "print" });
+		restartBlocker.mockReturnValue("a dialog is open");
+		await runner.emit({ type: "session_start" });
+		expect(restartBlocker).toHaveBeenCalledTimes(2);
+		expect(rec).toEqual(["the prompt is not empty", "idle", "idle"]);
+		expect(errors).toEqual([]);
+	});
+
 	it("refuses ctx.restart() when the host has none and forgets a previous host's on rebind", async () => {
 		const { runner, errors } = await setup({
 			"restart.ts": ext(`pi.on("session_start", async (_event, ctx) => {

@@ -320,6 +320,7 @@ import {
 	cancelIdleCloseForOwner,
 	demotePersistTabsForOwner,
 	freezeTabsForOwner,
+	hasTabsForOwner,
 	releaseIdleTabsForOwner,
 	releaseTabsForOwner,
 } from "../tools/browser/tab-supervisor";
@@ -407,6 +408,7 @@ import type {
 	FollowUpOptions,
 	FreshSessionResult,
 	HandedOffJob,
+	LiveOwnedRuntime,
 	ModelCycleResult,
 	Prewalk,
 	PromptFollowUp,
@@ -4640,6 +4642,15 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		return typeof pending === "boolean" ? pending : hasOwnerWake(this.#ownerWake(), pending);
 	}
 
+	/**
+	 * Why a restart of this session has to wait for a service it owns, or undefined when it owns none. Interactive
+	 * services run on the lease of the process that started them and are not taken over after a restart, so a restart
+	 * ends them.
+	 */
+	restartHoldingService(): string | undefined {
+		return this.#evalToolSession && hasLiveOwnedService(this.#evalToolSession) ? "a service is running" : undefined;
+	}
+
 	#wakeAfterTurn(): PendingWake {
 		if (this.agent.hasQueuedMessages() || this.#irc.hasPending()) return true;
 		if (this.#evalToolSession && hasLiveOwnedService(this.#evalToolSession)) return true;
@@ -8631,6 +8642,26 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 		}
 	}
 
+	/**
+	 * What this session's tools left alive in this process that {@link dispose} ends: a retained Python kernel, a
+	 * retained JS VM context, a process one of its bash calls left running. With `evalGraceMs`, the two interpreters
+	 * count only while the session ran an eval cell less than that long ago (`0`: never); processes count either way.
+	 */
+	liveOwnedRuntime(options?: { evalGraceMs?: number }): LiveOwnedRuntime | undefined {
+		const owner = this.#eval.getKernelOwnerId();
+		const interpretersCount = options?.evalGraceMs === undefined || this.#eval.ranCellWithin(options.evalGraceMs);
+		if (interpretersCount && livePythonKernelsOwnedBy(owner).length > 0) return "python-kernel";
+		if (interpretersCount && hasVmContextOwnedBy(owner)) return "js-context";
+		const leftovers = listLeftoverProcesses(this.sessionId, heldShellProcesses(this.sessionId), [], () => []);
+		if (leftovers.length > 0) return "leftover-process";
+		return undefined;
+	}
+
+	/** Whether a browser tab this session opened is still open: {@link dispose} closes it. */
+	hasOwnedBrowserTab(): boolean {
+		return hasTabsForOwner(this.#eval.getKernelOwnerId());
+	}
+
 	async #releaseOwnedBrowserTabs(ownerId: string | undefined): Promise<void> {
 		if (!ownerId) return;
 		try {
@@ -12486,6 +12517,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 				void this.dispose().finally(() => process.exit(0));
 			},
 			restart: unavailableRestart,
+			restartBlocker: () => undefined,
 			resolvePlanReview: () => false,
 			getPendingPlanReview: () => undefined,
 			openPlanReview: async () => false,
@@ -15629,13 +15661,7 @@ export class AgentSession implements SettingsScope, AgentViewSession {
 			}
 		}
 
-		const owner = this.#eval.getKernelOwnerId();
-		if (
-			this.hasPostPromptWork ||
-			livePythonKernelsOwnedBy(owner).length ||
-			hasVmContextOwnedBy(owner) ||
-			listLeftoverProcesses(this.sessionId, heldShellProcesses(this.sessionId), [], () => []).length
-		) {
+		if (this.hasPostPromptWork || this.liveOwnedRuntime() !== undefined) {
 			throw new Error(`Cannot freeze session ${this.sessionId}: an independent writer is still running`);
 		}
 		if (this.#asyncJobManager && !this.#moveJobsHeld) {
