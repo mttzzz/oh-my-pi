@@ -105,10 +105,11 @@ class LeaseBridge {
 
 	/**
 	 * One synchronous request. A daemon that does not answer in time stalls the endpoint (see
-	 * {@link stalled}): the bridge closes, a probe throws, and anything else gets the offline answer.
+	 * {@link stalled}), and one whose connection dies before or under the request is lost: in both the bridge
+	 * closes, a probe throws, and anything else gets the offline answer.
 	 */
 	request(request: LeaseRequest): boolean | boolean[] | null | undefined {
-		if (this.lost) throw new Error("Session lease daemon connection was lost");
+		if (this.lost) return this.#connectionLost(request, new Error("Session lease daemon connection was lost"));
 		const seen = Atomics.load(this.#state, 0);
 		Atomics.store(this.#state, 2, 0);
 		this.#worker.postMessage({ type: "request", ...request } satisfies LeaseWorkerInput);
@@ -129,9 +130,23 @@ class LeaseBridge {
 		}
 		stalls.delete(this.endpoint);
 		const reply: LeaseReply | undefined = receiveMessageOnPort(this.#replies)?.message;
-		if (!reply) throw new Error("Session lease daemon connection was lost");
-		if ("error" in reply) throw new Error(reply.error);
-		return reply.result;
+		if (reply && !("error" in reply)) return reply.result;
+		const failure = new Error(reply ? reply.error : "Session lease daemon connection was lost");
+		// A refusal keeps the connection; a transport failure ends it.
+		if (!this.lost) throw failure;
+		return this.#connectionLost(request, failure);
+	}
+
+	/**
+	 * The connection ended before the daemon answered, or while it was answering: a write path must not fail on
+	 * that (the journal keeps writing, see docs/session.md), so the request gets the offline answer like a stalled
+	 * daemon's. A claim the daemon still grants on the dead connection stays this process's to take back through
+	 * the next bridge. A probe has no offline answer and throws `failure`.
+	 */
+	#connectionLost(request: LeaseRequest, failure: Error): null {
+		this.close();
+		if (request.method === "probe") throw failure;
+		return null;
 	}
 }
 

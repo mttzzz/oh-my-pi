@@ -49,10 +49,11 @@ release?.();`,
 
 /**
  * A stand-in for a daemon on its way out on this runtime dir's endpoint, until killed: it welcomes
- * clients and refuses every request as restarting, or refuses every hello as shutting down. It runs
+ * clients and refuses every request as restarting, refuses every hello as shutting down, or drops the
+ * connection on the first request without a reply (a crash or SIGKILL mid-request). It runs
  * in its own process because a synchronous lease claim blocks this thread while it waits.
  */
-async function exitingDaemon(refuse: "request" | "hello") {
+async function exitingDaemon(refuse: "request" | "hello" | "drop") {
 	const welcome: DaemonWelcome = {
 		v: DAEMON_PROTOCOL_VERSION,
 		daemon: { pid: process.pid, build: daemonBuildId(), startedAt: Date.now() },
@@ -70,6 +71,8 @@ await IpcServer.listen(endpoint, { framing: "lines" }, conn => {
 	conn.start(line => {
 		if (refuse === "hello") {
 			conn.send(JSON.stringify({ error: "Daemon is shutting down" }));
+			conn.end();
+		} else if (welcomed && refuse === "drop") {
 			conn.end();
 		} else if (welcomed) {
 			conn.send(JSON.stringify({ id: JSON.parse(line).id, ok: false, error: "Daemon is restarting" }));
@@ -125,6 +128,30 @@ describe("session lease bridge", () => {
 		},
 		30_000,
 	);
+
+	it("opens a session offline when its daemon connection drops under the claim, then enrolls it with the successor", async () => {
+		await using daemon = await IsolatedDaemon.create();
+		const id = Bun.randomUUIDv7();
+		const dropping = await exitingDaemon("drop");
+		const lease = await Promise.try(() => tryAcquireSessionLease(id)).finally(() => {
+			dropping.kill("SIGKILL");
+			return dropping.exited;
+		});
+		// A write path that opens or closes a session must not fail because the daemon went away under it.
+		expect(lease).not.toBeNull();
+		try {
+			lease!.assertHeld();
+			const peer = await daemonClient();
+			daemon.track(peer.welcome.daemon.pid);
+			const params = { profile: getSessionsDir(), ids: [id] };
+			await waitFor(
+				async () => (await peer.call<boolean[]>(SESSION_LEASES_KIND, "probe", params))[0],
+				"offline lease enrollment with the successor",
+			);
+		} finally {
+			lease!.release();
+		}
+	}, 30_000);
 
 	it("keeps same-realm claims refcounted but takes no cross-process lock offline", async () => {
 		await using _daemon = await IsolatedDaemon.create(); // Deliberately never started.
