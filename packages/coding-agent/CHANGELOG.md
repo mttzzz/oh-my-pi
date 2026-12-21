@@ -31,6 +31,10 @@
 - Show, Retry, Stop and Open in agent receipts and threads, and agent mentions, keep working with Tern's Agents tray or Pinned Agents off ([#23627](https://github.com/can1357/oh-my-pi/pull/23627) by [@Xytronix](https://github.com/Xytronix)).
 - Pinned agents' live previews and model badges now follow changes to the session's settings ([#23627](https://github.com/can1357/oh-my-pi/pull/23627) by [@Xytronix](https://github.com/Xytronix)).
 - Running tangent notes now disappear when their jobs finish even with the Agents tray off ([#23627](https://github.com/can1357/oh-my-pi/pull/23627) by [@Xytronix](https://github.com/Xytronix)).
+### Fixed
+
+- `lsp diagnostics *` checks a `tsconfig.json` workspace with the project's own `tsc`, else `bun check`, else a `tsc` on PATH, instead of `npx tsc`, which could not see a global `bun add -g` install and downloaded the unrelated registry package `tsc`; with none of them found it reports that the TypeScript check was skipped.
+- `lsp reload --file <file>` re-resolves that file's server like `reload *` does, so a language server whose binary was removed or moved (for example a deleted `node_modules/.bin/tsc`) is replaced instead of kept running.
 
 ## [19.8.6] - 2026-12-20
 

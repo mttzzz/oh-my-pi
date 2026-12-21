@@ -49,7 +49,14 @@ import {
 } from "./client";
 import { getLinterClient } from "./clients";
 import { locationsNotMentioning, missingOccurrencesNote } from "./completeness";
-import { configCache, describeMissingServers, getConfig, getServersForFile } from "./config";
+import {
+	configCache,
+	describeMissingServers,
+	getConfig,
+	getServersForFile,
+	type LspConfig,
+	type LspSourcePolicy,
+} from "./config";
 import {
 	formatLocationWithContext,
 	hasRustWorkspaceAncestor,
@@ -283,6 +290,33 @@ async function selectClientForAction(
 }
 
 /**
+ * Re-read LSP configuration for an explicit `reload` and stop every client the
+ * refreshed config no longer describes.
+ *
+ * Dropping the per-cwd cache makes `.omp/lsp.json`, root markers, plugin
+ * configs and re-resolved binaries (`resolveCommand`, TypeScript server
+ * selection) visible (#3546). Identity-aware client keys then make a changed
+ * server resolve to a fresh client, but the process spawned from the
+ * superseded config would stay registered and running otherwise (#8384); this
+ * also clears every old client when the refreshed config removes all servers.
+ */
+async function refreshConfigForReload(
+	cwd: string,
+	sourcePolicy: LspSourcePolicy,
+	signal: AbortSignal | undefined,
+): Promise<{ config: LspConfig; stopped: string[] }> {
+	configCache.delete(cwd);
+	const config = getConfig(cwd, sourcePolicy);
+	reconcileIdleChecker();
+	const stopped = await shutdownStaleClients(
+		cwd,
+		getLspServers(config).map(([, serverConfig]) => serverConfig),
+		signal,
+	);
+	return { config, stopped };
+}
+
+/**
  * A note listing returned locations whose line does not mention the queried
  * symbol, with clangd's usual cause when it applies; empty when all do.
  */
@@ -451,7 +485,7 @@ export class LspTool implements AgentTool<typeof lspSchema, LspToolDetails, Them
 		};
 
 		const sourcePolicy = cfgOperatorLspSources.get(this.session.settings);
-		const config = getConfig(this.session.cwd, sourcePolicy);
+		let config = getConfig(this.session.cwd, sourcePolicy);
 
 		// Status action doesn't need a file
 		if (action === "status") {
@@ -1453,19 +1487,9 @@ export class LspTool implements AgentTool<typeof lspSchema, LspToolDetails, Them
 			// and plugin configs added after the first LSP call become visible —
 			// otherwise `getConfig` returns the first observation for the rest of
 			// the process lifetime (#3546).
-			configCache.delete(this.session.cwd);
-			const refreshedConfig = getConfig(this.session.cwd, sourcePolicy);
-			reconcileIdleChecker();
-			const servers = getLspServers(refreshedConfig);
-			// Identity-aware client keys make a changed server resolve to a fresh
-			// client below, but the process spawned from the superseded config
-			// would stay registered and running otherwise (#8384). This also
-			// clears every old client when the refreshed config removes all servers.
-			const stopped = await shutdownStaleClients(
-				this.session.cwd,
-				servers.map(([, serverConfig]) => serverConfig),
-				signal,
-			);
+			const refreshed = await refreshConfigForReload(this.session.cwd, sourcePolicy, signal);
+			const servers = getLspServers(refreshed.config);
+			const stopped = refreshed.stopped;
 			if (servers.length === 0) {
 				return {
 					content: [{ type: "text", text: "No language server found for this action" }],
@@ -1501,15 +1525,29 @@ export class LspTool implements AgentTool<typeof lspSchema, LspToolDetails, Them
 			};
 		}
 
+		// A per-file reload re-resolves the server config like `reload *` does. The
+		// cached config pins the `resolvedCommand` found at first use, so a binary that
+		// was since removed (or moved on PATH) kept answering from the old client.
+		let supersededNote = "";
+		if (action === "reload" && resolvedFile) {
+			const refreshed = await refreshConfigForReload(this.session.cwd, sourcePolicy, signal);
+			config = refreshed.config;
+			if (refreshed.stopped.length > 0) {
+				supersededNote = `Stopped ${refreshed.stopped.length} server(s) with superseded configuration: ${refreshed.stopped.join(", ")}\n`;
+			}
+		}
+
 		const candidates = resolvedFile ? getLspServersForFile(config, resolvedFile) : [];
 		if (candidates.length === 0) {
 			return {
 				content: [
 					{
 						type: "text",
-						text: resolvedFile
-							? describeMissingServers(config, resolvedFile)
-							: "No language server found for this action",
+						text:
+							supersededNote +
+							(resolvedFile
+								? describeMissingServers(config, resolvedFile)
+								: "No language server found for this action"),
 					},
 				],
 				details: { action, success: false },
@@ -1999,7 +2037,7 @@ export class LspTool implements AgentTool<typeof lspSchema, LspToolDetails, Them
 				}
 
 				case "reload": {
-					output = await reloadServer(client, serverName, signal);
+					output = supersededNote + (await reloadServer(client, serverName, signal));
 					break;
 				}
 

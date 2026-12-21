@@ -310,6 +310,22 @@ function resolveCommandFromLocalRoot(command: string, cwd: string): string | nul
 	return null;
 }
 
+/**
+ * Resolve a bare command name from the project-local bin directories of `roots` only
+ * (e.g. `node_modules/.bin`), never from PATH.
+ *
+ * A path-like command names one file; joining it onto a project bin dir would turn
+ * `/usr/bin/x` into `<root>/node_modules/.bin/usr/bin/x`, so it never resolves here.
+ */
+export function resolveProjectLocalCommand(command: string, roots: readonly string[]): string | null {
+	if (command.includes("/") || command.includes("\\")) return null;
+	for (const root of roots) {
+		const resolved = resolveCommandFromLocalRoot(command, root);
+		if (resolved) return resolved;
+	}
+	return null;
+}
+
 /** Controls project-local and PATH executable lookup. */
 export interface ResolveCommandOptions extends Pick<WhichOptions, "cache" | "PATH"> {
 	/** Ordered project roots checked before PATH; defaults to the command cwd. */
@@ -325,14 +341,8 @@ export interface ResolveCommandOptions extends Pick<WhichOptions, "cache" | "PAT
  * @returns Absolute path to the executable, or null if not found
  */
 export function resolveCommand(command: string, cwd: string, options?: ResolveCommandOptions): string | null {
-	// A path-like command names one file; joining it onto a project bin dir would turn
-	// `/usr/bin/x` into `<root>/node_modules/.bin/usr/bin/x`.
-	if (!command.includes("/") && !command.includes("\\")) {
-		for (const root of options?.localRoots ?? [cwd]) {
-			const resolved = resolveCommandFromLocalRoot(command, root);
-			if (resolved) return resolved;
-		}
-	}
+	const local = resolveProjectLocalCommand(command, options?.localRoots ?? [cwd]);
+	if (local) return local;
 
 	if (!options) return $which(command);
 	return $which(command, { cache: options.cache, PATH: options.PATH });

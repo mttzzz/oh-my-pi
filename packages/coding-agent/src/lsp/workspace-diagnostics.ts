@@ -1,12 +1,15 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 import { ToolAbortError, throwIfAborted } from "../tools/tool-errors";
+import { type ResolveCommandOptions, resolveCommand, resolveProjectLocalCommand } from "./config";
 
 /** Project type detection result */
 export interface ProjectType {
 	type: "rust" | "typescript" | "go" | "python" | "unknown";
 	command?: string[];
 	description: string;
+	/** Why the checker cannot run here; set instead of `command` when its toolchain was not found. */
+	skipped?: string;
 }
 
 /**
@@ -99,6 +102,39 @@ async function resolveGoWorkspaceDiagnosticsCommand(cwd: string, signal?: AbortS
 }
 
 /**
+ * Pick the TypeScript workspace checker, never a package runner: `npx` does not
+ * see a `bun add -g` install and would download and execute the unrelated registry
+ * package `tsc`. Order: the project's own pinned `tsc`; then `bun check`, which
+ * needs no TypeScript install; then a `tsc` on PATH; otherwise the check is skipped.
+ */
+function resolveTypescriptChecker(cwd: string, resolveOptions: ResolveCommandOptions | undefined): ProjectType {
+	const localTsc = resolveProjectLocalCommand("tsc", [cwd]);
+	if (localTsc) {
+		return { type: "typescript", command: [localTsc, "--noEmit"], description: "TypeScript (tsc --noEmit)" };
+	}
+	const bun = resolveCommand("bun", cwd, resolveOptions);
+	if (bun) {
+		// `--no-script`: a project's own `check` script must not shadow the built-in checker.
+		// `--no-pretty`: plain `file(line,col): error TSxxxx` lines instead of the agent-mode XML.
+		return {
+			type: "typescript",
+			command: [bun, "check", "--no-script", "--no-pretty"],
+			description: "TypeScript (bun check)",
+		};
+	}
+	const pathTsc = resolveCommand("tsc", cwd, resolveOptions);
+	if (pathTsc) {
+		return { type: "typescript", command: [pathTsc, "--noEmit"], description: "TypeScript (tsc --noEmit)" };
+	}
+	return {
+		type: "typescript",
+		description: "TypeScript (tsc --noEmit)",
+		skipped:
+			"TypeScript check skipped: no tsc or bun found (install typescript in the project, or put bun or a global tsc on PATH)",
+	};
+}
+
+/**
  * Detect every project type present at the workspace root.
  *
  * Detection used to return on the first matching marker, so a polyglot root
@@ -112,7 +148,11 @@ async function resolveGoWorkspaceDiagnosticsCommand(cwd: string, signal?: AbortS
  * `pyrightconfig.json` — those pairs are two markers for one toolchain, not
  * two separate languages.
  */
-export async function detectProjectTypes(cwd: string, signal?: AbortSignal): Promise<ProjectType[]> {
+export async function detectProjectTypes(
+	cwd: string,
+	signal?: AbortSignal,
+	resolveOptions?: ResolveCommandOptions,
+): Promise<ProjectType[]> {
 	const detected: ProjectType[] = [];
 	const marker = (name: string) => fs.existsSync(path.join(cwd, name));
 
@@ -122,8 +162,7 @@ export async function detectProjectTypes(cwd: string, signal?: AbortSignal): Pro
 	}
 
 	if (marker("tsconfig.json")) {
-		const command = ["npx", "tsc", "--noEmit"];
-		detected.push({ type: "typescript", command, description: "TypeScript (tsc --noEmit)" });
+		detected.push(resolveTypescriptChecker(cwd, resolveOptions));
 	}
 
 	// Check for Go workspaces before single-module Go projects.
@@ -200,6 +239,7 @@ async function mapWithConcurrency<T, R>(
 /** Run one language's checker and render its output. */
 async function runProjectDiagnostics(cwd: string, projectType: ProjectType, signal?: AbortSignal): Promise<string> {
 	const command = projectType.command;
+	if (projectType.skipped) return projectType.skipped;
 	if (!command) {
 		return "Cannot detect project type. Supported: Rust (Cargo.toml), TypeScript (tsconfig.json), Go (go.work/go.mod), Python (pyproject.toml)";
 	}
@@ -237,9 +277,10 @@ async function runProjectDiagnostics(cwd: string, projectType: ProjectType, sign
 export async function runWorkspaceDiagnostics(
 	cwd: string,
 	signal?: AbortSignal,
+	resolveOptions?: ResolveCommandOptions,
 ): Promise<{ output: string; projectType: ProjectType; projectTypes: ProjectType[] }> {
 	throwIfAborted(signal);
-	const projectTypes = await detectProjectTypes(cwd, signal);
+	const projectTypes = await detectProjectTypes(cwd, signal, resolveOptions);
 	const primary = projectTypes[0] ?? { type: "unknown" as const, description: "Unknown project type" };
 	// Keep the single-language shape byte-identical; only name every checker
 	// when more than one actually ran.

@@ -3166,6 +3166,60 @@ describe("lsp regressions", () => {
 		expect(output).toContain("Reloaded fake-lsp");
 	});
 
+	describe("per-file reload re-resolves the server config", () => {
+		let sourceFile: string;
+		beforeEach(async () => {
+			sourceFile = path.join(cwd, "index.ts");
+			await Bun.write(sourceFile, "export const answer = 42;\n");
+		});
+
+		it("replaces a client whose resolved binary changed", async () => {
+			const oldServer = fakeServer();
+			const oldClient = await startClient({ resolvedCommand: "/removed/node_modules/.bin/tsc" });
+			const newServer = fakeServer();
+			const fresh = { ...FAKE_TS, resolvedCommand: "/global/bin/tsc" };
+			useServers({ "fake-lsp": fresh });
+
+			const output = await runLsp({ action: "reload", file: sourceFile, timeout: 5 });
+			const newClient = await lspClient.getActiveOrPendingClient(fresh, cwd);
+
+			expect(output).toContain("Stopped 1 server(s) with superseded configuration: fake-lsp");
+			expect(newClient).toBeDefined();
+			expect(newClient).not.toBe(oldClient);
+			expect(oldServer.messages("shutdown")).toHaveLength(1);
+			expect(oldServer.messages("exit")).toHaveLength(1);
+			expect(newServer.messages("initialize")).toHaveLength(1);
+		});
+
+		it("stops a client whose binary no longer resolves to any server", async () => {
+			const server = fakeServer();
+			const removed = { ...FAKE_TS, resolvedCommand: "/removed/node_modules/.bin/tsc" };
+			await lspClient.getOrCreateClient(removed, cwd, 1_000);
+			useServers({});
+
+			const output = await runLsp({ action: "reload", file: sourceFile, timeout: 5 });
+
+			expect(output).toContain("Stopped 1 server(s) with superseded configuration: fake-lsp");
+			expect(server.messages("shutdown")).toHaveLength(1);
+			expect(await lspClient.getActiveOrPendingClient(removed, cwd)).toBeUndefined();
+		});
+
+		it("reloads an unchanged client in place", async () => {
+			const server = fakeServer();
+			const config = { ...FAKE_TS, resolvedCommand: "/project/node_modules/.bin/tsc" };
+			const client = await lspClient.getOrCreateClient(config, cwd, 1_000);
+			useServers({ "fake-lsp": config });
+
+			const output = await runLsp({ action: "reload", file: sourceFile, timeout: 5 });
+
+			expect(output).toContain("Reloaded fake-lsp");
+			expect(output).not.toContain("superseded");
+			expect(await lspClient.getActiveOrPendingClient(config, cwd)).toBe(client);
+			expect(server.messages("initialize")).toHaveLength(1);
+			expect(server.messages("shutdown")).toHaveLength(0);
+		});
+	});
+
 	it("workspace reload blocks fresh client creation until stale teardown finishes", async () => {
 		// Old server holds its shutdown reply until the test releases it.
 		const oldServer = fakeServer({}, message => message.method === "shutdown");
